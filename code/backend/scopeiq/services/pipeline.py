@@ -1192,7 +1192,10 @@ class PipelineService:
                 "EXTRACTED": ["RECONCILE", "GENERATE"], "IN_RECONCILIATION": ["GENERATE"], "REWORK": ["GENERATE"]}.get(state, [])
         if not (stage_on("GENERATE") or stage_on("BOM")):                    # no BOM is generated yet, so the site does not move on to scoping
             path = [a for a in path if a != "GENERATE"]
-        with bind(user_id="system", role="SYSTEM"):
+        ctx = current()
+        actor_uid = ctx.user_id if ctx.user_id and ctx.user_id != "system" else "system"
+        actor_role = ctx.role if actor_uid != "system" and ctx.role in ("SCOPER", "ADMIN", "SYSTEM") else "SYSTEM"
+        with bind(user_id=actor_uid, role=actor_role):
             for action in path:
                 self.wf.transition("SITE_SCOPING", site_id, action, site_id=site_id)
 

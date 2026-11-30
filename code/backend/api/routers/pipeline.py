@@ -47,14 +47,58 @@ def run_many(body: RunIn, user: dict = Depends(require("SCOPER", "REVIEWER"))):
     return out
 
 
+def _user_names(r) -> dict[str, str]:
+    names = {u["USER_ID"].lower(): u["DISPLAY_NAME"] for u in reference().rows("users") if u.get("USER_ID") and u.get("DISPLAY_NAME")}
+    for u in r.select("CORE.USER_LOGIN"):
+        if u.get("USERNAME") and u.get("DISPLAY_NAME"):
+            names[u["USERNAME"].lower()] = u["DISPLAY_NAME"]
+    return names
+
+
 @router.get("/runs")
 def runs(site_id: str | None = None, limit: int = 50, user: dict = Depends(current_user)):
-    rows = repo().select("CORE.PIPELINE_RUN", {"SITE_ID": site_id} if site_id else None, order_by="STARTED_AT DESC", limit=limit)
+    r = repo()
+    rows = r.select("CORE.PIPELINE_RUN", {"SITE_ID": site_id} if site_id else None, order_by="STARTED_AT DESC", limit=limit)
     scope = site_scope(user)
     if scope:
-        ok = {s["SITE_ID"] for s in repo().select("CORE.SITE", scope)}
-        rows = [r for r in rows if r["SITE_ID"] in ok]
-    return [_reconcile_active_status(r) for r in rows]
+        ok = {s["SITE_ID"] for s in r.select("CORE.SITE", scope)}
+        rows = [row for row in rows if row["SITE_ID"] in ok]
+    names = _user_names(r)
+    out = []
+    for row in rows:
+        item = _reconcile_active_status(row)
+        uid = (item.get("TRIGGERED_BY") or "").lower()
+        item["TRIGGERED_BY_NAME"] = names.get(uid)
+        out.append(item)
+    return out
+
+
+@router.get("/sites/{site_id}/actions")
+def site_actions(site_id: str, limit: int = 50, user: dict = Depends(current_user)):
+    """Audit log of actions performed on this site (RFI, Redline, Discrepancy, BOM, etc.) with actor names and workflow details."""
+    check_site_scope(user, site_id)
+    r = repo()
+    names = _user_names(r)
+    rows = r.select("AUDIT.AUDIT_LOG", {"SITE_ID": site_id}, order_by="EVENT_TS DESC", limit=limit)
+    wf_events = r.select("WF.WORKFLOW_EVENT", {"SITE_ID": site_id}, order_by="EVENT_TS DESC", limit=200)
+    wf_by_key: dict[tuple, dict] = {}
+    for ev in wf_events:
+        wf_by_key.setdefault((ev.get("ENTITY_TYPE"), ev.get("ENTITY_ID"), ev.get("CORRELATION_ID")), ev)
+    for row in rows:
+        uid = (row.get("ACTOR_USER_ID") or "").lower()
+        row["ACTOR_NAME"] = names.get(uid)
+        if row.get("ACTION") == "TRANSITION":
+            ev = wf_by_key.get((row.get("ENTITY_TYPE"), row.get("ENTITY_ID"), row.get("CORRELATION_ID")))
+            if ev:
+                row["ACTION_LABEL"] = f"{ev.get('ACTION')} ({ev.get('FROM_STATE')} → {ev.get('TO_STATE')})"
+            else:
+                after = row.get("AFTER_VALUE") if isinstance(row.get("AFTER_VALUE"), dict) else {}
+                before = row.get("BEFORE_VALUE") if isinstance(row.get("BEFORE_VALUE"), dict) else {}
+                b_st = before.get("WORKFLOW_STATE") or before.get("STATUS")
+                a_st = after.get("WORKFLOW_STATE") or after.get("STATUS")
+                if b_st or a_st:
+                    row["ACTION_LABEL"] = f"TRANSITION ({b_st or '?'} → {a_st or '?'})"
+    return rows
 
 
 def _reconcile_active_status(run: dict | None) -> dict | None:

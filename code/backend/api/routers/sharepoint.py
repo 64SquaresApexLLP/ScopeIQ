@@ -970,6 +970,49 @@ async def check_content(site_id: str, file: UploadFile = File(...), doc_type: st
     return inspection.to_dict()
 
 
+def _advance_related_rfis_on_upload(site_id: str, doc_type: str, file_name: str, user: dict) -> list[str]:
+    """When Admin uploads a corrected document, advance related open RFIs through Draft -> Sent -> In review -> Answered -> Closed."""
+    from api.deps import workflow
+    from scopeiq.common.context import bind
+    from scopeiq.db.repository import now_iso
+
+    r = repo()
+    wf = workflow()
+    rfis = r.select("CORE.RFI", {"SITE_ID": site_id})
+    if not rfis:
+        return []
+    discs = {d["DISC_ID"]: d for d in r.select("CORE.DISCREPANCY", {"SITE_ID": site_id}) if d.get("DISC_ID")}
+    dt = (doc_type or "").upper()
+    advanced: list[str] = []
+    answer_text = f"Resolved by uploaded {dt or 'document'}: {file_name}"
+
+    with bind(user_id=user["sub"], role=user["role"]):
+        for rfi in rfis:
+            status = rfi.get("STATUS") or "DRAFT"
+            if status == "CLOSED":
+                continue
+            disc_ids = rfi.get("DISC_IDS") if isinstance(rfi.get("DISC_IDS"), list) else []
+            target_docs = {(discs[did].get("TARGET_DOC") or "").upper() for did in disc_ids if did in discs}
+            to_ae = rfi.get("TO_PARTY") == "AE_ENGINEER"
+            matches = (dt in target_docs) if target_docs else ((dt in ("CD", "MA_SA")) if to_ae else (dt in ("RFDS", "BOM_REV0")))
+            if not matches:
+                continue
+            rid = rfi["RFI_ID"]
+            if status == "DRAFT":
+                wf.transition("RFI", rid, "SUBMIT", comment=f"Sent on upload of {file_name}", site_id=site_id)
+                status = "SUBMITTED"
+            if status == "SUBMITTED":
+                wf.transition("RFI", rid, "START_REVIEW", comment=f"Reviewing uploaded {file_name}", site_id=site_id)
+                status = "IN_REVIEW"
+            if status == "IN_REVIEW":
+                wf.transition("RFI", rid, "ANSWER", comment=answer_text, extra_updates={"ANSWER": answer_text, "UPDATED_AT": now_iso()}, site_id=site_id)
+                status = "ANSWERED"
+            if status == "ANSWERED":
+                wf.transition("RFI", rid, "CLOSE", comment=f"Closed after {file_name} upload", site_id=site_id)
+            advanced.append(rid)
+    return advanced
+
+
 @router.post("/sharepoint/sites/{site_id}/upload")
 async def upload(site_id: str, file: UploadFile = File(...), doc_type: str | None = Form(default=None),
                  replace_file: str | None = Form(default=None), confirm_duplicate: bool = Form(default=False),
@@ -1017,7 +1060,8 @@ async def upload(site_id: str, file: UploadFile = File(...), doc_type: str | Non
                       after={"doc_type": saved["doc_type"], "size": saved["size"], "replaced": saved["replaced"],
                              "replace_file": replace_file}, site_id=sid, source="api")
     sync_site_documents_to_db(sid, repo())
-    out = {"site_id": sid, **saved}
+    resolved_rfis = _advance_related_rfis_on_upload(sid, saved.get("doc_type") or doc_type or "", saved["name"], user) if user.get("role") == "ADMIN" and inspection.status != "DUPLICATE" else []
+    out = {"site_id": sid, **saved, "resolved_rfis": resolved_rfis}
     if inspection.status == "UPDATED":
         out["is_updated"] = True
         out["is_duplicate"] = False

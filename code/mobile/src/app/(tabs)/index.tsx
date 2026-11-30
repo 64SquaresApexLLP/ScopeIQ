@@ -88,6 +88,15 @@ type SiteFilter = 'ALL' | 'RUNNING' | 'COMPLETED' | 'FINDINGS' | 'STOPPED' | 'FA
 
 export default function Home() {
   const { user } = useAuth();
+  if (user?.role === 'RF_ENGINEER') {
+    return (
+      <View style={[s.screen, { flex: 1 }]}>
+        <View style={[s.content, { maxWidth: 960, width: '100%', alignSelf: 'center' }]}>
+          <EmptyState icon="radio" title="RF Engineer" text="No role permissions have been assigned to this persona yet." />
+        </View>
+      </View>
+    );
+  }
   return user?.role === 'CX_SP' ? <ProviderHome /> : <Dashboard />;
 }
 

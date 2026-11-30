@@ -143,7 +143,7 @@ export function ActivityView({ run, steps, history, currentId, onSelectRun }: { 
                 <Text style={{ fontSize: 12, fontFamily: font.mono, color: colors.text }} numberOfLines={1}>{h.RUN_ID}</Text>
                 <Badge text={hs.label} color={hs.color} dot />
               </View>
-              <Text style={{ fontSize: 12, color: colors.muted, marginTop: 3 }}>{`${when(h.STARTED_AT)}  ·  ${elapsed(h.STARTED_AT, h.FINISHED_AT) || '-'}`}</Text>
+              <Text style={{ fontSize: 12, color: colors.muted, marginTop: 3 }}>{`${when(h.STARTED_AT)}  ·  by ${h.TRIGGERED_BY || 'system'}${(h as any).TRIGGERED_BY_NAME ? ` (${(h as any).TRIGGERED_BY_NAME})` : ''}  ·  ${elapsed(h.STARTED_AT, h.FINISHED_AT) || '-'}`}</Text>
             </Pressable>
           );
         })}
