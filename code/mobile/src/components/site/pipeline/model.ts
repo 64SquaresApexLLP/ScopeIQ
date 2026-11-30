@@ -34,7 +34,6 @@ const n = (v: unknown) => (typeof v === 'number' ? v : Number(v) || 0);
 /** A completed stage that left something for a person to look at. */
 export function needsReview(st: PipelineStep): boolean {
   const c = st.counts ?? {};
-  if (st.key === 'EXTRACT') return n(c.needs_review) > 0;
   if (st.key === 'RECONCILE') return n(c.rules) > 0;
   if (st.key === 'REDLINES') return n(c.redlines) + n(c.rfis) > 0;
   if (st.key === 'BOM') return n(c.issues) + n(c.needs_review) > 0;

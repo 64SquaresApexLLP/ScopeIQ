@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends
 
 from api.deps import check_site_scope, current_user, finished_sites, pipeline, repo, require, site_scope, workflow
 from api.schemas import RfiAnswerIn, TransitionIn
+from scopeiq.common.audit import AuditTrail
 from scopeiq.common.errors import PermissionDenied, ValidationError
 from scopeiq.db.repository import now_iso
 
@@ -143,12 +144,29 @@ def list_rfis(site_id: str | None = None, status: str | None = None, to_party: s
         # AE_ENGINEER only has action buttons on RFIs addressed to AE_ENGINEER:
         if user["role"] == "AE_ENGINEER" and x.get("TO_PARTY") != "AE_ENGINEER":
             acts = []
-        # ADMIN / ERICSSON only has review/answer action buttons on RFIs addressed to Admin:
-        # For RFIs sent to A&E, only A&E Engineer starts review and answers; Admin can only CLOSE once answered.
+        # ADMIN can always Send (SUBMIT) a DRAFT RFI; for RFIs sent to A&E, Admin can also CLOSE once answered.
         if user["role"] in ("ADMIN", "ERICSSON") and x.get("TO_PARTY") == "AE_ENGINEER":
-            acts = [a for a in acts if a == "CLOSE"]
+            acts = [a for a in acts if a in ("SUBMIT", "CLOSE")]
+        if user["role"] == "ADMIN" and x.get("STATUS") == "DRAFT" and "SUBMIT" not in acts:
+            acts.insert(0, "SUBMIT")
         x["ACTIONS"] = acts
+        x["COMMENTS"] = repo().select("WF.COMMENT", {"ENTITY_TYPE": "RFI", "ENTITY_ID": x["RFI_ID"]}, order_by="CREATED_AT")
     return rows
+
+
+@router.post("/rfis/{rfi_id}/comments")
+def add_rfi_comment(rfi_id: str, body: dict, user: dict = Depends(current_user)):
+    text = (body.get("text") or "").strip()
+    if not text:
+        raise ValidationError("Message text is required")
+    row = repo().get("CORE.RFI", RFI_ID=rfi_id)
+    check_site_scope(user, row["SITE_ID"])
+    import uuid
+    c = {"COMMENT_ID": uuid.uuid4().hex, "ENTITY_TYPE": "RFI", "ENTITY_ID": rfi_id, "SITE_ID": row["SITE_ID"],
+         "USER_ID": user["sub"], "COMMENT_TEXT": text, "CREATED_AT": now_iso()}
+    repo().insert("WF.COMMENT", [c])
+    AuditTrail.record(entity_type="RFI", entity_id=rfi_id, action="COMMENT", comment=text, site_id=row["SITE_ID"], source="api")
+    return c
 
 
 @router.post("/rfis/{rfi_id}/transition")

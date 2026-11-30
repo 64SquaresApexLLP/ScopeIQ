@@ -20,6 +20,7 @@ function useNavItems(): NavItem[] {
   const isAe = user?.role === 'AE_ENGINEER';
   const isAdmin = user?.role === 'ADMIN';
   const items: NavItem[] = [];
+  if (user?.role === 'RF_ENGINEER') return items;
   if (user?.role === 'CX_SP') {
     items.push({ name: 'index', href: '/(tabs)', icon: 'map-pin', label: 'Sites' });
     items.push({ name: 'inbox', href: '/(tabs)/inbox', icon: 'inbox', label: 'Inbox' });

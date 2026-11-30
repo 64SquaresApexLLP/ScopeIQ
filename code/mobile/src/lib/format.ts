@@ -27,4 +27,6 @@ export const roleLabel = (role?: string | null) =>
         ? 'A&E Engineer'
         : role === 'CX_SP'
           ? 'Service Provider (CX SP)'
-          : label(role);
+          : role === 'RF_ENGINEER'
+            ? 'RF Engineer'
+            : label(role);

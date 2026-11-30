@@ -22,6 +22,7 @@ const web = (style: object) => style as any;   // web-only style keys (transitio
 const ROLES: { role: string; icon: McIcon; blurb: string }[] = [
   { role: 'SCOPER', icon: 'hard-hat', blurb: 'Upload documents, run the pipeline and review findings.' },
   { role: 'AE_ENGINEER', icon: 'math-compass', blurb: 'Review drawings, respond to RFIs and complete redlines in the work queue.' },
+  { role: 'RF_ENGINEER', icon: 'radio-tower', blurb: 'RF Engineer.' },
   { role: 'CX_SP', icon: 'handshake-outline', blurb: 'Review drawings and BOM, agree or request changes in the handshake.' },
   { role: 'ADMIN', icon: 'shield-account-outline', blurb: 'Create sites and manage the platform.' },
 ];

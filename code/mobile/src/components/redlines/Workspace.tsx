@@ -253,7 +253,9 @@ function RedlineDetail({ x, reload, showSite }: { x: R; reload: () => void; show
 function RfiDetail({ r, reload, showSite }: { r: R; reload: () => void; showSite: boolean }) {
   const { user, can } = useAuth();
   const [answer, setAnswer] = useState(r.PROPOSED_ANSWER ?? '');
+  const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [msgBusy, setMsgBusy] = useState(false);
   const [err, setErr] = useState<ApiError | null>(null);
   const meta = rfiMeta(r.STATUS);
   const toAe = r.TO_PARTY === 'AE_ENGINEER';
@@ -277,6 +279,21 @@ function RfiDetail({ r, reload, showSite }: { r: R; reload: () => void; showSite
       setBusy(false);
     }
   };
+  const sendMessage = async () => {
+    if (!message.trim()) return;
+    setMsgBusy(true);
+    setErr(null);
+    try {
+      await api.post(`/rfis/${r.RFI_ID}/comments`, { text: message.trim() });
+      setMessage('');
+      reload();
+    } catch (e) {
+      setErr(e as ApiError);
+    } finally {
+      setMsgBusy(false);
+    }
+  };
+  const comments: R[] = Array.isArray(r.COMMENTS) ? r.COMMENTS : [];
   const findings: string[] = Array.isArray(r.DISC_IDS) ? r.DISC_IDS : [];
   const scoping = !['AE_ENGINEER', 'CX_SP'].includes(user?.role ?? '');
   return (
@@ -310,12 +327,36 @@ function RfiDetail({ r, reload, showSite }: { r: R; reload: () => void; showSite
         <Panel title="Status" icon="clock"><Text style={{ fontSize: 13, color: colors.text }}>{`Waiting for ${toAe ? 'the A&E engineer' : 'Admin'} to answer.`}</Text></Panel>
       ) : null}
 
-      {actions.length ? (
+      {actions.length || (r.STATUS !== 'CLOSED' && can('ADMIN', 'AE_ENGINEER')) ? (
         <Panel title="Your action" icon="check-square" tone="info">
           {actions.map((a) => hint[a] ? <Text key={a} style={{ fontSize: 12.5, color: colors.text }}>{`${label(a)} ${hint[a]}`}</Text> : null)}
-          <View style={{ marginTop: space(1) }}><WorkflowActions actions={actions} endpoint={`/rfis/${r.RFI_ID}/transition`} entity="RFI" onDone={reload} /></View>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space(2), marginTop: space(1) }}>
+            {actions.length ? <WorkflowActions actions={actions} endpoint={`/rfis/${r.RFI_ID}/transition`} entity="RFI" onDone={reload} /> : null}
+            {r.STATUS !== 'CLOSED' && can('ADMIN', 'AE_ENGINEER') ? (
+              <Button small kind="secondary" icon="upload" title="Upload document" onPress={() => router.push({ pathname: '/(tabs)/sharepoint', params: { site: r.SITE_ID } })} />
+            ) : null}
+          </View>
         </Panel>
       ) : null}
+
+      <Panel title={`Messages (${comments.length})`} icon="message-circle">
+        {comments.map((c) => (
+          <View key={c.COMMENT_ID} style={{ paddingVertical: space(1.5), borderBottomWidth: 1, borderBottomColor: colors.border }}>
+            <Muted style={{ fontSize: 11.5 }}>{`${c.USER_ID} · ${when(c.CREATED_AT)}`}</Muted>
+            <Text style={{ fontSize: 13.5, color: colors.text, marginTop: 2 }}>{c.COMMENT_TEXT}</Text>
+          </View>
+        ))}
+        {r.STATUS !== 'CLOSED' ? (
+          <View style={{ gap: space(2), marginTop: comments.length ? space(2) : 0 }}>
+            <TextInput style={{ minHeight: 68, borderWidth: 1, borderColor: colors.borderStrong, borderRadius: radius.md, padding: space(3), backgroundColor: '#fff', fontSize: 13.5, color: colors.text }}
+              multiline placeholder="Send a message or note..." placeholderTextColor="#A9B3C2" value={message} onChangeText={setMessage} />
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
+              <Button small icon="send" title={msgBusy ? 'Sending...' : 'Send message'} disabled={!message.trim() || msgBusy} onPress={sendMessage} />
+            </View>
+          </View>
+        ) : null}
+        {err ? <ErrorView error={err} /> : null}
+      </Panel>
 
       {scoping && findings.length ? (
         <Panel title="Raised from" icon="alert-triangle">

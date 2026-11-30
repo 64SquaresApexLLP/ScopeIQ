@@ -17,7 +17,7 @@ import { StageFlow } from './pipeline/StageFlow';
 import { ActivityView, DocumentsView, FindingsView, OverviewView } from './pipeline/Views';
 import { StepDetailView } from './PipelineSteps';
 import { ExtractionStage } from './extraction/Extraction';
-import { RunNotes, RunResult } from './RunResult';
+import { RunResult } from './RunResult';
 
 function Fact({ k, v, mono }: { k: string; v?: string | null; mono?: boolean }) {
   return (
@@ -53,10 +53,11 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: 
   const { width } = useWindowDimensions();
   const latest = useApi<PipelineRun | null>(`/pipeline/sites/${siteId}/latest`);
   const history = useApi<PipelineRun[]>(`/pipeline/runs?site_id=${siteId}&limit=10`);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const siteActions = useApi<any[]>(historyOpen ? `/pipeline/sites/${siteId}/actions?limit=50` : null);
   const [started, setStarted] = useState<string | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [selectedStage, setSelectedStage] = useState<string | null>(null);
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [confirm, setConfirm] = useState<'run' | 'cancel' | null>(null);
@@ -153,7 +154,7 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: 
         <View style={{ flexShrink: 1, minWidth: 280 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: space(2.5), flexWrap: 'wrap' }}>
             <Text style={{ fontSize: 20, fontWeight: '600', color: colors.text, letterSpacing: -0.3 }}>Pipeline run</Text>
-            <Badge text={rsv.label} color={rsv.color} dot />
+            {rs !== 'FINDINGS' ? <Badge text={rsv.label} color={rsv.color} dot /> : null}
             {running && runningStep ? <Text style={{ fontSize: 12.5, color: STATE.RUNNING.color }}>{`Now: ${runningStep.label}`}</Text> : null}
           </View>
           <View style={{ flexDirection: 'row', gap: space(5), marginTop: space(3), flexWrap: 'wrap' }}>
@@ -224,7 +225,7 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: 
           ) : null}
 
               {steps ? <OverviewView steps={steps} onOpenStage={(k) => { if (k) setSelectedStage(k); setView('stages'); }} /> : null}
-              {!running && rs !== 'FAILED' ? <View style={{ marginTop: space(2) }}><RunNotes run={r} /><RunResult run={r} siteId={siteId} /></View> : null}
+              {!running && rs !== 'FAILED' ? <View style={{ marginTop: space(2) }}><RunResult run={r} siteId={siteId} /></View> : null}
             </>
           ) : null}
           {view === 'stages' ? (
@@ -296,8 +297,9 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: 
         </Modal>
       ) : null}
 
-      <Dialog open={historyOpen} onClose={() => setHistoryOpen(false)} title="Run history" width={640}>
-        <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, overflow: 'hidden' }}>
+      <Dialog open={historyOpen} onClose={() => setHistoryOpen(false)} title="Run history" width={680}>
+        <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.4, marginBottom: space(1.5) }}>Pipeline runs</Text>
+        <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, overflow: 'hidden', marginBottom: space(4) }}>
           {(history.data ?? []).map((h, i, a) => {
             const hSteps = Array.isArray(h.STEPS) ? h.STEPS : [];
             const hs = RUN_STATE[runState(h, hSteps.length ? hSteps : null)];
@@ -311,12 +313,36 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: 
                     <Text style={{ fontFamily: font.mono, fontSize: 12, color: colors.text }} numberOfLines={1}>{h.RUN_ID}</Text>
                     {h.RUN_ID === activeLatestId ? <Badge text="Latest" color={colors.info} /> : null}
                   </View>
-                  <Text style={{ fontSize: 12, color: colors.muted, marginTop: 2 }}>{`${when(h.STARTED_AT)}  ·  ${hSteps.filter((x) => x.status === 'DONE').length} of ${hSteps.length || '-'} stages  ·  ${elapsed(h.STARTED_AT, h.FINISHED_AT) || '-'}`}</Text>
+                  <Text style={{ fontSize: 12, color: colors.muted, marginTop: 2 }}>{`${when(h.STARTED_AT)}  ·  by ${h.TRIGGERED_BY || 'system'}${(h as any).TRIGGERED_BY_NAME ? ` (${(h as any).TRIGGERED_BY_NAME})` : ''}  ·  ${hSteps.filter((x) => x.status === 'DONE').length} of ${hSteps.length || '-'} stages  ·  ${elapsed(h.STARTED_AT, h.FINISHED_AT) || '-'}`}</Text>
                 </View>
                 <Badge text={hs.label} color={hs.color} dot />
               </Pressable>
             );
           })}
+        </View>
+        <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.4, marginBottom: space(1.5) }}>Actions & activity (RFI, Redlines, Workflow)</Text>
+        <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, overflow: 'hidden', maxHeight: 260 }}>
+          {siteActions.loading && !siteActions.data ? (
+            <View style={{ padding: space(3) }}><Text style={{ fontSize: 12.5, color: colors.muted }}>Loading activity...</Text></View>
+          ) : !(siteActions.data ?? []).length ? (
+            <View style={{ padding: space(3) }}><Text style={{ fontSize: 12.5, color: colors.muted }}>No actions recorded yet.</Text></View>
+          ) : (
+            <ScrollView>
+              {(siteActions.data ?? []).map((act, i, a) => (
+                <View key={act.AUDIT_ID ?? i} style={{ padding: space(3), borderBottomWidth: i === a.length - 1 ? 0 : 1, borderBottomColor: colors.border, backgroundColor: '#fff' }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.text, flex: 1 }} numberOfLines={1}>
+                      {`${act.ENTITY_TYPE ?? 'ACTION'} · ${act.ACTION_LABEL || act.ACTION || ''}${act.ENTITY_ID ? ` (${act.ENTITY_ID})` : ''}`}
+                    </Text>
+                    <Text style={{ fontSize: 11.5, color: colors.faint, fontFamily: font.mono }}>{when(act.EVENT_TS)}</Text>
+                  </View>
+                  <Text style={{ fontSize: 12, color: colors.muted, marginTop: 2 }}>
+                    {`By ${act.ACTOR_USER_ID || 'system'}${act.ACTOR_NAME ? ` (${act.ACTOR_NAME})` : ''}${act.ACTOR_ROLE ? ` · ${act.ACTOR_ROLE}` : ''}${act.REASON_CODE ? `  ·  ${act.REASON_CODE}` : ''}${act.COMMENT ? `  ·  ${act.COMMENT}` : ''}`}
+                  </Text>
+                </View>
+              ))}
+            </ScrollView>
+          )}
         </View>
       </Dialog>
 

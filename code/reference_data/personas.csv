@@ -6,3 +6,4 @@ ERICSSON,Ericsson Scoping Lead / CM,Ericsson (customer),"Answer RFIs, give Final
 AE_ENGINEER,A&E Engineer,A&E firm (e.g. Meridian A&E Group),"Receive redlines, acknowledge, and register the corrected document revision",Redline inbox; Document upload,SCOPEIQ_AE,N,Redlines addressed to the firm
 EHS,EH&S Manager,Ericsson EH&S,"Receive safety and structural alerts (SA fail, guyed, rooftop) and acknowledge mitigation",EH&S alerts; Site requirements,SCOPEIQ_EHS,N,Alerts only
 ADMIN,Platform Administrator,Innosquares,"Manage users, reference data, rule sets and environment settings",Admin; Reference data; Rules; Logs,SCOPEIQ_ADMIN,Y,Everything
+RF_ENGINEER,RF Engineer,Innosquares,"RF Engineer persona",Overview,SCOPEIQ_RF,N,Assigned market sites
