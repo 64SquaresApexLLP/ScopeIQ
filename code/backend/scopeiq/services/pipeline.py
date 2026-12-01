@@ -474,12 +474,20 @@ class PipelineService:
         prev_rl = {x["REDLINE_ID"]: x for x in r.select("CORE.REDLINE", {"SITE_ID": sid})}
         if prev_rl:
             r.update("CORE.REDLINE", {"PDF_PATH": None}, {"SITE_ID": sid})          # the drawing is rewritten (or no longer needed) on every run
+        def _active_rl_status(rid: str) -> str:
+            st = prev_rl.get(rid, {}).get("STATUS")
+            return "IN_REVIEW" if not st or st in ("INCORPORATED", "COMPLETED", "CLOSED", "REMOVED") else st
+
+        def _active_rfi_status(rid: str) -> str:
+            st = prev_rfi.get(rid, {}).get("STATUS")
+            return "DRAFT" if not st or st == "CLOSED" else st
+
         r.upsert("CORE.REDLINE", [{"REDLINE_ID": x.redline_id, "SITE_ID": sid, "DISC_ID": x.disc_id, "DOC_TYPE": x.doc_type, "DOC_REVISION": x.doc_revision,
                                    "SHEET": x.sheet, "MARKUP": x.markup, "CHANGE_FROM": x.change_from, "CHANGE_TO": x.change_to,
-                                   "STATUS": prev_rl.get(x.redline_id, {}).get("STATUS") or "IN_REVIEW", "PDF_PATH": pdf_rel if x.doc_type == "CD" else None,
+                                   "STATUS": _active_rl_status(x.redline_id), "PDF_PATH": pdf_rel if x.doc_type == "CD" else None,
                                    "CREATED_AT": prev_rl.get(x.redline_id, {}).get("CREATED_AT") or ts, "UPDATED_AT": ts, "UPDATED_BY": user} for x in redlines])
         for x in redlines:
-            x.status = prev_rl.get(x.redline_id, {}).get("STATUS") or "IN_REVIEW"
+            x.status = _active_rl_status(x.redline_id)
         for gone in set(prev_rl) - {x.redline_id for x in redlines}:      # a finding that no longer exists in drawing
             pr = prev_rl.get(gone, {})
             if pr.get("STATUS") in ("CLOSED", "REMOVED"):
@@ -494,8 +502,10 @@ class PipelineService:
                                          "TIME_S": x.time_s, "BEARING_DEG": x.bearing_deg, "OFF_DEG": x.off_deg, "CREATED_AT": ts} for x in proofs])
         prev_rfi = {x["RFI_ID"]: x for x in r.select("CORE.RFI", {"SITE_ID": sid})}
         r.upsert("CORE.RFI", [{"RFI_ID": x.rfi_id, "SITE_ID": sid, "TO_PARTY": x.to_party, "SUBJECT": x.subject, "QUESTION": x.question,
-                               "PROPOSED_ANSWER": x.proposed_answer, "ANSWER": prev_rfi.get(x.rfi_id, {}).get("ANSWER"), "DISC_IDS": x.disc_ids,
-                               "STATUS": prev_rfi.get(x.rfi_id, {}).get("STATUS") or "DRAFT",
+                               "PROPOSED_ANSWER": x.proposed_answer,
+                               "ANSWER": None if _active_rfi_status(x.rfi_id) == "DRAFT" else prev_rfi.get(x.rfi_id, {}).get("ANSWER"),
+                               "DISC_IDS": x.disc_ids,
+                               "STATUS": _active_rfi_status(x.rfi_id),
                                "AI_REASON": getattr(x, "ai_reason", None) or prev_rfi.get(x.rfi_id, {}).get("AI_REASON"),
                                "AI_CONFIDENCE": getattr(x, "ai_confidence", None) or prev_rfi.get(x.rfi_id, {}).get("AI_CONFIDENCE"),
                                "CREATED_AT": prev_rfi.get(x.rfi_id, {}).get("CREATED_AT") or ts,

@@ -178,6 +178,82 @@ const SiteLink = ({ id }: { id: string }) => (
   </Pressable>
 );
 
+const SEND_RECIPIENTS = [
+  { key: 'AE_ENGINEER', label: 'A&E Engineer' },
+  { key: 'ADMIN', label: 'Admin' },
+  { key: 'RF_ENGINEER', label: 'RF Engineer' },
+  { key: 'CX_SP', label: 'Service Provider (CX SP)' },
+] as const;
+
+function SendWithProofPanel({ endpoint, defaultTo, proof, sentInfo, onDone }: {
+  endpoint: string; defaultTo?: string | null; proof: R[]; sentInfo?: string | null; onDone: () => void;
+}) {
+  const [toParty, setToParty] = useState(defaultTo || 'AE_ENGINEER');
+  const [selectedProof, setSelectedProof] = useState<string[]>([]);
+  const [comment, setComment] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [doneMsg, setDoneMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<ApiError | null>(null);
+
+  const toggleProof = (pid: string) =>
+    setSelectedProof((cur) => (cur.includes(pid) ? cur.filter((x) => x !== pid) : [...cur, pid]));
+
+  const sendNow = async () => {
+    setBusy(true);
+    setErr(null);
+    setDoneMsg(null);
+    try {
+      await api.post(endpoint, { to_party: toParty, proof_ids: selectedProof, comment: comment.trim() || undefined });
+      const who = SEND_RECIPIENTS.find((r) => r.key === toParty)?.label ?? toParty;
+      setDoneMsg(`Sent to ${who}${selectedProof.length ? ` with ${selectedProof.length} proof item(s)` : ''}.`);
+      setComment('');
+      onDone();
+    } catch (e) {
+      setErr(e as ApiError);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Panel title="Send" icon="send" tone="info">
+      <Text style={{ fontSize: 12.5, color: colors.text, fontWeight: '600' }}>Send to</Text>
+      <Chips value={toParty} onChange={setToParty} options={SEND_RECIPIENTS.map((r) => ({ key: r.key, label: r.label }))} />
+      {proof.length ? (
+        <View style={{ gap: space(1.5), marginTop: space(1) }}>
+          <Text style={{ fontSize: 12.5, color: colors.text, fontWeight: '600' }}>
+            {`Attach proof (optional)${selectedProof.length ? ` · ${selectedProof.length} selected` : ''}`}
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space(2) }}>
+            {proof.map((p) => {
+              const pid = String(p.PROOF_ID);
+              const on = selectedProof.includes(pid);
+              return (
+                <Pressable key={pid} onPress={() => toggleProof(pid)}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: radius.md, borderWidth: 1,
+                    borderColor: on ? colors.accent : colors.border, backgroundColor: on ? colors.soft : '#fff' }}>
+                  <Icon name={on ? 'check-square' : 'square'} size={14} color={on ? colors.accent : colors.muted} />
+                  <Text style={{ fontSize: 12, color: colors.text }} numberOfLines={1}>{p.CAPTION || p.KIND || pid}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      ) : null}
+      <TextInput
+        style={{ minHeight: 52, borderWidth: 1, borderColor: colors.borderStrong, borderRadius: radius.md, padding: space(2.5), backgroundColor: '#fff', fontSize: 13, color: colors.text, marginTop: space(1) }}
+        multiline placeholder="Optional note for recipient..." placeholderTextColor="#A9B3C2" value={comment} onChangeText={setComment}
+      />
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: space(2) }}>
+        {doneMsg ? <Text style={{ fontSize: 12.5, color: colors.ok, fontWeight: '600' }}>{doneMsg}</Text>
+          : sentInfo ? <Muted>{`Last sent: ${sentInfo}`}</Muted> : <View />}
+        <Button small icon="send" title={busy ? 'Sending...' : 'Send'} disabled={busy} onPress={sendNow} />
+      </View>
+      {err ? <ErrorView error={err} /> : null}
+    </Panel>
+  );
+}
+
 // ------------------------------------------------------------------ a redline
 function RedlineDetail({ x, reload, showSite }: { x: R; reload: () => void; showSite: boolean }) {
   const { user } = useAuth();
@@ -208,6 +284,9 @@ function RedlineDetail({ x, reload, showSite }: { x: R; reload: () => void; show
         <View style={{ flex: 1, minWidth: 220, gap: 4 }}>
           {showSite ? <SiteLink id={x.SITE_ID} /> : null}
           <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text, letterSpacing: -0.2 }}>{`${x.DOC_TYPE} ${x.DOC_REVISION ?? ''} · sheet ${x.SHEET}`}</Text>
+          {x.RUN_ID ? (
+            <Muted>{`Run ${x.RUN_ID}${x.RUN_BY ? ` · by ${x.RUN_BY}${x.RUN_BY_NAME ? ` (${x.RUN_BY_NAME})` : ''}` : ''}${x.RUN_STARTED_AT ? ` · ${when(x.RUN_STARTED_AT)}` : ''}`}</Muted>
+          ) : null}
         </View>
         <Badge text={meta.text} color={meta.color} dot />
       </View>
@@ -238,6 +317,16 @@ function RedlineDetail({ x, reload, showSite }: { x: R; reload: () => void; show
         <Panel title="Status" icon="info"><Text style={{ fontSize: 13, color: colors.text }}>{waiting}</Text></Panel>
       )}
 
+      {['SCOPER', 'REVIEWER', 'ADMIN'].includes(user?.role ?? '') && group !== 'COMPLETED' && group !== 'REJECTED' ? (
+        <SendWithProofPanel
+          endpoint={`/redlines/${x.REDLINE_ID}/send`}
+          defaultTo="AE_ENGINEER"
+          proof={Array.isArray(x.PROOF) ? x.PROOF : []}
+          sentInfo={x.SENT_TO}
+          onDone={reload}
+        />
+      ) : null}
+
       {x.PDF_URL ? (
         <View style={{ flexDirection: 'row', gap: space(2), flexWrap: 'wrap' }}>
           <Button small kind="secondary" icon="file-text" title="Open redlined drawing (PDF)" onPress={() => Linking.openURL(authedUrl(x.PDF_URL))} />
@@ -253,15 +342,14 @@ function RedlineDetail({ x, reload, showSite }: { x: R; reload: () => void; show
 function RfiDetail({ r, reload, showSite }: { r: R; reload: () => void; showSite: boolean }) {
   const { user, can } = useAuth();
   const [answer, setAnswer] = useState(r.PROPOSED_ANSWER ?? '');
-  const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
-  const [msgBusy, setMsgBusy] = useState(false);
   const [err, setErr] = useState<ApiError | null>(null);
   const meta = rfiMeta(r.STATUS);
   const toAe = r.TO_PARTY === 'AE_ENGINEER';
   const target = toAe ? user?.role === 'AE_ENGINEER' : can('ADMIN', 'ERICSSON');
   const canAnswer = r.STATUS === 'IN_REVIEW' && target;
-  const actions: string[] = (r.ACTIONS ?? []).filter((a: string) => a !== 'ANSWER');
+  const canSendPanel = r.STATUS === 'DRAFT' && can('SCOPER', 'REVIEWER', 'ADMIN');
+  const actions: string[] = (r.ACTIONS ?? []).filter((a: string) => a !== 'ANSWER' && !(canSendPanel && a === 'SUBMIT'));
   const hint: Record<string, string> = {
     START_REVIEW: 'takes this RFI so you can answer it.',
     SUBMIT: 'sends the RFI to its recipient.',
@@ -279,20 +367,6 @@ function RfiDetail({ r, reload, showSite }: { r: R; reload: () => void; showSite
       setBusy(false);
     }
   };
-  const sendMessage = async () => {
-    if (!message.trim()) return;
-    setMsgBusy(true);
-    setErr(null);
-    try {
-      await api.post(`/rfis/${r.RFI_ID}/comments`, { text: message.trim() });
-      setMessage('');
-      reload();
-    } catch (e) {
-      setErr(e as ApiError);
-    } finally {
-      setMsgBusy(false);
-    }
-  };
   const comments: R[] = Array.isArray(r.COMMENTS) ? r.COMMENTS : [];
   const findings: string[] = Array.isArray(r.DISC_IDS) ? r.DISC_IDS : [];
   const scoping = !['AE_ENGINEER', 'CX_SP'].includes(user?.role ?? '');
@@ -305,6 +379,9 @@ function RfiDetail({ r, reload, showSite }: { r: R; reload: () => void; showSite
             <Badge text={toAe ? 'To A&E engineer' : 'To Admin'} color={colors.neutral} />
           </View>
           <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text, letterSpacing: -0.2 }}>{r.SUBJECT}</Text>
+          {r.RUN_ID ? (
+            <Muted>{`Run ${r.RUN_ID}${r.RUN_BY ? ` · by ${r.RUN_BY}${r.RUN_BY_NAME ? ` (${r.RUN_BY_NAME})` : ''}` : ''}${r.RUN_STARTED_AT ? ` · ${when(r.RUN_STARTED_AT)}` : ''}`}</Muted>
+          ) : null}
         </View>
         <Badge text={meta.text} color={meta.color} dot />
       </View>
@@ -339,24 +416,25 @@ function RfiDetail({ r, reload, showSite }: { r: R; reload: () => void; showSite
         </Panel>
       ) : null}
 
-      <Panel title={`Messages (${comments.length})`} icon="message-circle">
-        {comments.map((c) => (
-          <View key={c.COMMENT_ID} style={{ paddingVertical: space(1.5), borderBottomWidth: 1, borderBottomColor: colors.border }}>
-            <Muted style={{ fontSize: 11.5 }}>{`${c.USER_ID} · ${when(c.CREATED_AT)}`}</Muted>
-            <Text style={{ fontSize: 13.5, color: colors.text, marginTop: 2 }}>{c.COMMENT_TEXT}</Text>
-          </View>
-        ))}
-        {r.STATUS !== 'CLOSED' ? (
-          <View style={{ gap: space(2), marginTop: comments.length ? space(2) : 0 }}>
-            <TextInput style={{ minHeight: 68, borderWidth: 1, borderColor: colors.borderStrong, borderRadius: radius.md, padding: space(3), backgroundColor: '#fff', fontSize: 13.5, color: colors.text }}
-              multiline placeholder="Send a message or note..." placeholderTextColor="#A9B3C2" value={message} onChangeText={setMessage} />
-            <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
-              <Button small icon="send" title={msgBusy ? 'Sending...' : 'Send message'} disabled={!message.trim() || msgBusy} onPress={sendMessage} />
+      {canSendPanel ? (
+        <SendWithProofPanel
+          endpoint={`/rfis/${r.RFI_ID}/send`}
+          defaultTo={r.TO_PARTY || 'AE_ENGINEER'}
+          proof={Array.isArray(r.PROOF) ? r.PROOF : []}
+          onDone={reload}
+        />
+      ) : null}
+
+      {comments.length ? (
+        <Panel title={`Messages (${comments.length})`} icon="message-circle">
+          {comments.map((c) => (
+            <View key={c.COMMENT_ID} style={{ paddingVertical: space(1.5), borderBottomWidth: 1, borderBottomColor: colors.border }}>
+              <Muted style={{ fontSize: 11.5 }}>{`${c.USER_ID} · ${when(c.CREATED_AT)}`}</Muted>
+              <Text style={{ fontSize: 13.5, color: colors.text, marginTop: 2 }}>{c.COMMENT_TEXT}</Text>
             </View>
-          </View>
-        ) : null}
-        {err ? <ErrorView error={err} /> : null}
-      </Panel>
+          ))}
+        </Panel>
+      ) : null}
 
       {scoping && findings.length ? (
         <Panel title="Raised from" icon="alert-triangle">

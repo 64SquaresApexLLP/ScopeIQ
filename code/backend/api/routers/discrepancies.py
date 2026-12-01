@@ -4,12 +4,31 @@ import uuid
 
 from fastapi import APIRouter, Depends
 
-from api.deps import current_user, repo, require, site_scope, workflow
+from api.deps import current_user, ref as reference, repo, require, site_scope, workflow
 from api.schemas import AeRevisionIn, AssignIn, CommentIn, TransitionIn
 from scopeiq.common.audit import AuditTrail
 from scopeiq.db.repository import now_iso
 
 router = APIRouter(prefix="/discrepancies", tags=["discrepancies"])
+
+
+def _attach_run_info(r, items: list[dict]) -> None:
+    if not items:
+        return
+    names = {u["USER_ID"].lower(): u["DISPLAY_NAME"] for u in reference().rows("users") if u.get("USER_ID") and u.get("DISPLAY_NAME")}
+    for u in r.select("CORE.USER_LOGIN"):
+        if u.get("USERNAME") and u.get("DISPLAY_NAME"):
+            names[u["USERNAME"].lower()] = u["DISPLAY_NAME"]
+    runs_by_id = {run["RUN_ID"]: run for run in r.select("CORE.PIPELINE_RUN") if run.get("RUN_ID")}
+    for d in items:
+        rid = d.get("LAST_SEEN_RUN") or d.get("RUN_ID")
+        run = runs_by_id.get(rid) if rid else None
+        d["RUN_ID"] = rid or d.get("RUN_ID")
+        if run:
+            by = run.get("TRIGGERED_BY") or "system"
+            d["RUN_BY"] = by
+            d["RUN_BY_NAME"] = names.get(by.lower())
+            d["RUN_STARTED_AT"] = run.get("STARTED_AT")
 
 
 def _allowed_sites(user):
@@ -116,6 +135,7 @@ def list_discrepancies(site_id: str | None = None, status: str | None = None, ou
         d["HISTORY"] = disc_evts
 
         out.append(d)
+    _attach_run_info(r, out)
     return out
 
 
@@ -136,6 +156,7 @@ def get_discrepancy(disc_id: str, user: dict = Depends(current_user)):
         evts.extend(r.select("WF.WORKFLOW_EVENT", {"ENTITY_TYPE": "REDLINE", "ENTITY_ID": rl["REDLINE_ID"]}))
     evts.sort(key=lambda x: str(x.get("EVENT_TS", "")))
     d["HISTORY"] = evts
+    _attach_run_info(r, [d])
     return d
 
 

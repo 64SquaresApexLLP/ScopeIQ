@@ -105,7 +105,7 @@ def create_login(body: LoginCreateIn, user: dict = Depends(require("ADMIN"))):
         known = {x["ORGANISATION"].lower(): x["ORGANISATION"] for x in r.select("CORE.USER_LOGIN", {"ROLE_CODE": "CX_SP"}) if x.get("ORGANISATION")}
         org = known.get(org.lower(), org)           # one company is always spelled the same, so its sites match every one of its logins
     else:
-        org = next((u["ORGANISATION"] for u in ref().rows("users") if u["ROLE_CODE"] == role), "")
+        org = next((u["ORGANISATION"] for u in ref().rows("users") if u["ROLE_CODE"] == role), "") or next((p["ORGANISATION"] for p in ref().rows("personas") if p["ROLE_CODE"] == role), "")
     row = {"USERNAME": username, "ROLE_CODE": role, "DISPLAY_NAME": body.display_name.strip(), "ORGANISATION": org,
            "PASSWORD_HASH": hash_password(body.password), "ACTIVE": True, "CREATED_AT": now_iso(), "CREATED_BY": user["sub"],
            "UPDATED_AT": now_iso(), "UPDATED_BY": user["sub"]}

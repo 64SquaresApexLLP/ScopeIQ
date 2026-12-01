@@ -1061,7 +1061,14 @@ async def upload(site_id: str, file: UploadFile = File(...), doc_type: str | Non
                              "replace_file": replace_file}, site_id=sid, source="api")
     sync_site_documents_to_db(sid, repo())
     resolved_rfis = _advance_related_rfis_on_upload(sid, saved.get("doc_type") or doc_type or "", saved["name"], user) if user.get("role") == "ADMIN" and inspection.status != "DUPLICATE" else []
-    out = {"site_id": sid, **saved, "resolved_rfis": resolved_rfis}
+    pipeline_run = None
+    if inspection.status != "DUPLICATE" and repo().select("CORE.SITE", {"SITE_ID": sid}):
+        try:
+            from api.deps import pipeline
+            pipeline_run = pipeline().start_site(sid, triggered_by=user["sub"])
+        except Exception:
+            pass
+    out = {"site_id": sid, **saved, "resolved_rfis": resolved_rfis, "pipeline_run": pipeline_run}
     if inspection.status == "UPDATED":
         out["is_updated"] = True
         out["is_duplicate"] = False
