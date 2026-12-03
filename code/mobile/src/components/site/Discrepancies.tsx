@@ -1,14 +1,14 @@
 // The findings of one site as a working list: where each stands (needs a decision, with A&E, corrected drawing received, RFI raised, resolved),
 // filters and search, and what this role can do about them, one by one or several at once.
-import { router } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import { router, useLocalSearchParams } from 'expo-router';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { api, ApiError } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { Row as R } from '../../lib/types';
 import { useApi } from '../../lib/useApi';
 import { colors, radius, space, tint } from '../theme';
-import { Badge, Button, Card, Chips, Column, DataTable, EmptyState, ErrorView, Icon, Loading, SearchBox, Select, Stat } from '../ui';
+import { Badge, Banner, Button, Card, Chips, Column, DataTable, EmptyState, ErrorView, Icon, Loading, SearchBox, Select, Stat } from '../ui';
 import { FAMILY, OUTCOME, sevOf, whereOf } from './FindingView';
 
 type Stage = 'NEEDS' | 'WITH_AE' | 'RECEIVED' | 'RFI' | 'RESOLVED';
@@ -29,10 +29,12 @@ const stageOf = (x: R): Stage => {
   return 'NEEDS';
 };
 
-export function Discrepancies({ siteId }: { siteId: string }) {
+export function Discrepancies({ siteId, onGoCurrentDiscrepancies }: { siteId: string; onGoCurrentDiscrepancies?: () => void }) {
   const { user } = useAuth();
-  const d = useApi<R[]>(`/discrepancies?site_id=${siteId}`);
-  const [stage, setStage] = useState<Stage | 'ALL'>('NEEDS');
+  const { runId } = useLocalSearchParams<{ runId?: string }>();
+  const d = useApi<R[]>(`/discrepancies?site_id=${siteId}${runId ? `&run_id=${encodeURIComponent(runId)}` : ''}`);
+  const [stage, setStage] = useState<Stage | 'ALL'>(runId ? 'ALL' : 'NEEDS');
+  useEffect(() => { setStage(runId ? 'ALL' : 'NEEDS'); }, [runId]);
   const [sev, setSev] = useState<string>('ALL');
   const [family, setFamily] = useState<string>('ALL');
   const [query, setQuery] = useState('');
@@ -117,6 +119,12 @@ export function Discrepancies({ siteId }: { siteId: string }) {
 
   return (
     <View style={{ gap: space(4) }}>
+      {runId ? (
+        <Banner kind="info" title={`Viewing discrepancies from pipeline run ${runId}`}
+          action={onGoCurrentDiscrepancies ? <Button small kind="secondary" icon="arrow-right" title="Back to latest run" onPress={onGoCurrentDiscrepancies} /> : undefined}>
+          Showing the historical discrepancies recorded in this run.
+        </Banner>
+      ) : null}
       <View style={{ flexDirection: 'row', gap: space(3), flexWrap: 'wrap' }}>
         <Stat label="Findings" value={counts.ALL} icon="alert-triangle" />
         <Stat label="Need a decision" value={counts.NEEDS ?? 0} icon="help-circle" color={counts.NEEDS ? colors.danger : undefined} onPress={() => setStage('NEEDS')} />

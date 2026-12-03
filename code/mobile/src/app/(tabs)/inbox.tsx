@@ -29,16 +29,42 @@ export default function Inbox() {
   const inbox = useApi<R[]>(`/workflow/inbox?unread_only=${unread === 'unread'}`);
   const open = async (n: R) => {
     if (!n.READ_AT) await api.post(`/workflow/inbox/${n.NOTIFICATION_ID}/read`).catch(() => undefined);
+    const rfiOrRedline = n.ENTITY_TYPE === 'RFI' || n.ENTITY_TYPE === 'REDLINE';
+    const section = n.ENTITY_TYPE === 'RFI' ? 'RFIS' : 'REDLINES';
     if (limited) {
-      if (n.SITE_ID) router.push({ pathname: '/site/[id]', params: { id: n.SITE_ID, ...(user?.role === 'AE_ENGINEER' ? { tab: 'redlines' } : {}) } });
+      if (n.ENTITY_TYPE === 'RFI' && user?.role === 'CX_SP') {
+        router.push({ pathname: '/rfis', params: { section: 'RFIS', ...(n.ENTITY_ID ? { itemId: n.ENTITY_ID } : {}) } });
+      }
+      else if (n.SITE_ID) {
+        router.push({
+          pathname: '/site/[id]',
+          params: {
+            id: n.SITE_ID,
+            ...(user?.role === 'AE_ENGINEER'
+              ? { tab: 'redlines', ...(rfiOrRedline && n.ENTITY_ID ? { section, itemId: n.ENTITY_ID } : {}) }
+              : n.ENTITY_TYPE === 'BOM_REVISION'
+                ? { tab: 'bom' }
+                : n.ENTITY_TYPE === 'SITE_SCOPING'
+                  ? { tab: 'scope' }
+                  : {}),
+          },
+        });
+      }
     }
     else if (n.ENTITY_TYPE === 'DISCREPANCY') router.push({ pathname: '/discrepancy/[id]', params: { id: n.ENTITY_ID } });
-    else if (n.ENTITY_TYPE === 'BOM_REVISION' && n.SITE_ID) router.push({ pathname: '/site/[id]', params: { id: n.SITE_ID, tab: 'handshake' } });
-    else if (n.ENTITY_TYPE === 'BOM_REVISION') router.push({ pathname: '/bom/[revId]', params: { revId: n.ENTITY_ID } });
-    else if (n.SITE_ID && (n.ENTITY_TYPE === 'RFI' || n.ENTITY_TYPE === 'REDLINE')) {
-      router.push({ pathname: '/site/[id]', params: { id: n.SITE_ID, tab: 'redlines' } });
+    else if ((n.ENTITY_TYPE === 'BOM_REVISION' || n.ENTITY_TYPE === 'SITE_SCOPING') && n.SITE_ID) {
+      router.push({ pathname: '/site/[id]', params: { id: n.SITE_ID, tab: 'handshake' } });
     }
-    else if (n.ENTITY_TYPE === 'RFI') router.push('/rfis');
+    else if (n.ENTITY_TYPE === 'BOM_REVISION') router.push({ pathname: '/bom/[revId]', params: { revId: n.ENTITY_ID } });
+    else if (n.ENTITY_TYPE === 'PIPELINE_RUN' && n.SITE_ID) {
+      router.push({ pathname: '/site/[id]', params: { id: n.SITE_ID, tab: 'pipeline', ...(n.ENTITY_ID ? { runId: n.ENTITY_ID } : {}) } });
+    }
+    else if (n.SITE_ID && rfiOrRedline) {
+      router.push({ pathname: '/site/[id]', params: { id: n.SITE_ID, tab: 'redlines', section, ...(n.ENTITY_ID ? { itemId: n.ENTITY_ID } : {}) } });
+    }
+    else if (n.ENTITY_TYPE === 'RFI') {
+      router.push({ pathname: '/rfis', params: { section: 'RFIS', ...(n.ENTITY_ID ? { itemId: n.ENTITY_ID } : {}) } });
+    }
     else if (n.SITE_ID) router.push({ pathname: '/site/[id]', params: { id: n.SITE_ID } });
     void inbox.reload();
   };

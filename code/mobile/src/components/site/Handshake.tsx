@@ -26,12 +26,12 @@ const STAGES: { label: string; states: string[] }[] = [
   { label: 'Approved', states: ['FBA_APPROVED'] },
 ];
 const STATE_TITLE: Record<string, string> = {
-  IN_SCOPING: 'With the scoping team', REWORK: 'Reopened for changes', IN_REVIEW: 'With the reviewer', SP_HANDSHAKE: 'With the service provider',
+  IN_SCOPING: 'With the scoping team', REWORK: 'Reopened for changes', IN_REVIEW: 'In review', SP_HANDSHAKE: 'With the service provider',
   SUBMITTED_FBA: 'Waiting for final approval', FBA_APPROVED: 'Approved and locked', ON_HOLD: 'On hold',
 };
 // what each step is called on its button, and what it does (shown before it is taken)
 const STEP_COPY: Record<string, { label: string; what: (provider: string, rev: string) => string; kind?: 'primary' | 'secondary' | 'danger'; icon?: any }> = {
-  SUBMIT_REVIEW: { label: 'Send for review', icon: 'send', what: (_p, rev) => `The reviewer will check the scope of work and ${rev} of the BOM.` },
+  SUBMIT_REVIEW: { label: 'Send to Admin', icon: 'send', what: (_p, rev) => `Admin will review the scope of work and ${rev} of the BOM.` },
   RETURN_TO_SCOPER: { label: 'Send back to the scoper', kind: 'secondary', icon: 'corner-up-left', what: () => 'The scoper gets the package back to correct it.' },
   SUBMIT_TO_SP: { label: 'Send to the service provider', icon: 'send', what: (p, rev) => `${p || 'The service provider'} will see the final drawings, the scope of work and ${rev} of the BOM. ${rev} is locked from now on: it cannot be changed, only replaced by a new revision.` },
   APPROVE_FBA: { label: 'Give final approval', icon: 'check-circle', what: (_p, rev) => `${rev} of the scope of work and BOM becomes final and is locked. It cannot be edited afterwards.` },
@@ -45,7 +45,7 @@ const STEP_COPY: Record<string, { label: string; what: (provider: string, rev: s
 };
 const HIDDEN_STEPS = ['INGEST', 'EXTRACT', 'RECONCILE', 'AGREE', 'REQUEST_CHANGES'];   // the pipeline takes the first three; the service provider answers for itself
 const HISTORY_COPY: Record<string, string> = {
-  SUBMIT_REVIEW: 'Sent for review', RETURN_TO_SCOPER: 'Sent back to the scoper', SUBMIT_TO_SP: 'Sent to the service provider', AGREE: 'Service provider agreed',
+  SUBMIT_REVIEW: 'Sent to Admin for review', RETURN_TO_SCOPER: 'Sent back to the scoper', SUBMIT_TO_SP: 'Sent to the service provider', AGREE: 'Service provider agreed',
   REQUEST_CHANGES: 'Service provider asked for changes', SP_REQUEST_CHANGES: 'Service provider asked for changes', APPROVE_FBA: 'Final approval given',
   REJECT_FBA: 'Final approval refused and sent back', TRIGGER_REWORK: 'Reopened for changes', HOLD: 'Put on hold', RELEASE: 'Released from hold',
 };
@@ -73,7 +73,7 @@ export function Handshake({ siteId }: { siteId: string }) {
   const [edit, setEdit] = useState<{ mode: 'edit' | 'add' | 'remove'; line?: R } | null>(null);
   const [startError, setStartError] = useState<ApiError | null>(null);
   const reasons = useReasonCodes();
-  const canAssign = user?.role === 'ADMIN' || user?.role === 'SCOPER' || user?.role === 'REVIEWER';
+  const canAssign = user?.role === 'ADMIN';
 
   const done = () => { setRev(null); reload(); mutateApi(); };       // the site header (its state) follows the step too
   const describe = (code?: string | null) => reasons.find((c) => c.REASON_CODE === code)?.DESCRIPTION || code || '';
@@ -109,7 +109,9 @@ export function Handshake({ siteId }: { siteId: string }) {
             <Text style={{ fontSize: 17, fontWeight: '700', color: colors.text }}>Scope of work and BOM</Text>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: space(2), flexWrap: 'wrap' }}>
               <Text style={{ fontSize: 13.5, color: colors.muted }}>
-                Service provider: <Text style={{ fontWeight: '700', color: providerName ? colors.text : colors.warn }}>{providerName || 'Not chosen yet'}</Text>
+                Service provider: <Text style={{ fontWeight: '700', color: user?.role === 'SCOPER' || providerName ? colors.text : colors.warn }}>
+                  {user?.role === 'SCOPER' ? 'Admin' : providerName || 'Not chosen yet'}
+                </Text>
               </Text>
               {canAssign && !data.package_out ? (
                 <Button small kind="ghost" icon="edit-2" title={providerName ? 'Change' : 'Choose'} onPress={() => setProvider(true)} />
@@ -121,7 +123,7 @@ export function Handshake({ siteId }: { siteId: string }) {
             {data.is_fba_locked ? <Badge text="Approved and locked" color={colors.ok} /> : null}
           </Row>
         </View>
-        <Stages index={stageIdx} hold={state === 'ON_HOLD'} />
+        <Stages index={stageIdx} hold={state === 'ON_HOLD'} inReview={state === 'IN_REVIEW'} />
       </Card>
 
       {/* what happens now */}
@@ -195,7 +197,7 @@ const same = (a?: string, b?: string) => !!b && (a ?? '').trim().replace(/\.$/, 
 const nextLabel = (label: string) => `REV ${(parseInt(label.replace(/\D/g, ''), 10) || 0) + 1}`;
 
 // ------------------------------------------------------------------------------------------------ progress
-function Stages({ index, hold }: { index: number; hold: boolean }) {
+function Stages({ index, hold, inReview }: { index: number; hold: boolean; inReview?: boolean }) {
   return (
     <View>
       <View style={{ flexDirection: 'row' }}>
@@ -214,7 +216,7 @@ function Stages({ index, hold }: { index: number; hold: boolean }) {
                 </View>
                 {line(finished, i < STAGES.length - 1)}
               </View>
-              <Text style={{ fontSize: 12, fontWeight: current ? '700' : '500', color: current ? colors.text : colors.muted, textAlign: 'center', paddingHorizontal: 2 }}>{g.label}</Text>
+              <Text style={{ fontSize: 12, fontWeight: current ? '700' : '500', color: current ? colors.text : colors.muted, textAlign: 'center', paddingHorizontal: 2 }}>{i === 1 && inReview ? 'In review' : g.label}</Text>
             </View>
           );
         })}
@@ -280,15 +282,16 @@ function BomPanel({ data, siteId, revs, shown, onPick, describe, onEdit }: {
               onPress={() => Linking.openURL(authedUrl(`/bom/sites/${siteId}/export${shown ? `?rev=${encodeURIComponent(shown.id)}` : ''}`))} />
           </View>
           {revs.length ? <Chips value={shown?.id ?? revs[0].id} onChange={onPick} options={revs.map((x) => ({ key: x.id, label: x.label }))} /> : null}
-          {shown ? (
+          {shown && ((status && shown.status !== 'DRAFT') || shown.locked || !shown.is_latest) ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: space(2), flexWrap: 'wrap' }}>
-              {status ? <Badge text={status.text} color={status.color} dot /> : null}
-              <Muted>
-                {shown.locked ? <Icon name="lock" size={12} /> : null}
-                {` ${shown.locked ? 'Locked. ' : 'Can still be changed. '}`}
-                {shown.created_at ? `Made ${asDate(shown.created_at)}${shown.created_by ? ` by ${shown.created_by}` : ''}.` : ''}
-                {shown.approved_at ? ` ${shown.status === 'FBA' ? 'Approved' : 'Locked'} ${asDate(shown.approved_at)}${shown.approved_by ? ` by ${shown.approved_by}` : ''}.` : ''}
-              </Muted>
+              {status && shown.status !== 'DRAFT' ? <Badge text={status.text} color={status.color} dot /> : null}
+              {shown.locked ? (
+                <Muted>
+                  <Icon name="lock" size={12} />
+                  {' Locked.'}
+                  {shown.approved_at ? ` ${shown.status === 'FBA' ? 'Approved' : 'Locked'} ${asDate(shown.approved_at)}${shown.approved_by ? ` by ${shown.approved_by}` : ''}.` : ''}
+                </Muted>
+              ) : null}
               {!shown.is_latest ? <Badge text="Earlier revision" color={colors.neutral} /> : null}
             </View>
           ) : null}

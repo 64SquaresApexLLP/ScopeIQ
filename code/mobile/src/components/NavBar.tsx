@@ -20,7 +20,11 @@ function useNavItems(): NavItem[] {
   const isAe = user?.role === 'AE_ENGINEER';
   const isAdmin = user?.role === 'ADMIN';
   const items: NavItem[] = [];
-  if (user?.role === 'RF_ENGINEER') return items;
+  if (user?.role === 'RF_ENGINEER') {
+    items.push({ name: 'sites', href: '/(tabs)/sites', icon: 'map-pin', label: 'Sites' });
+    items.push({ name: 'inbox', href: '/(tabs)/inbox', icon: 'inbox', label: 'Inbox' });
+    return items;
+  }
   if (user?.role === 'CX_SP') {
     items.push({ name: 'index', href: '/(tabs)', icon: 'map-pin', label: 'Sites' });
     items.push({ name: 'inbox', href: '/(tabs)/inbox', icon: 'inbox', label: 'Inbox' });
@@ -29,10 +33,11 @@ function useNavItems(): NavItem[] {
   if (!isAe) {
     items.push({ name: 'index', href: '/(tabs)', icon: 'grid', label: 'Dashboard' });
     items.push({ name: 'sites', href: '/(tabs)/sites', icon: 'map-pin', label: 'Sites' });
-    items.push({ name: 'queue', href: '/(tabs)/queue', icon: 'list', label: user?.role === 'CX_SP' ? 'Handshake' : 'Work Queue' });
+    items.push({ name: 'queue', href: '/(tabs)/queue', icon: 'check-square', label: user?.role === 'CX_SP' ? 'Handshake' : 'Work Queue' });
   }
   if (isAe) items.push({ name: 'sites', href: '/(tabs)/sites', icon: 'map-pin', label: 'Sites' });
   if (isAdmin || isAe) items.push({ name: 'rfis', href: '/(tabs)/rfis', icon: 'edit-3', label: 'Redlines & RFIs' });
+  else items.push({ name: 'rfis', href: '/(tabs)/rfis', icon: 'help-circle', label: 'RFI' });
   if (!isAe) items.push({ name: 'inbox', href: '/(tabs)/inbox', icon: 'inbox', label: 'Inbox' });
   if (isAdmin || isAe) items.push({ name: 'sharepoint', href: '/(tabs)/sharepoint', icon: 'upload-cloud', label: 'SharePoint' });
   if (isAdmin) items.push({ name: 'admin', href: '/(tabs)/admin', icon: 'settings', label: 'Admin' });
@@ -54,9 +59,12 @@ function useCrumbs(override?: Crumb[]): Crumb[] {
   return [{ label: hit?.label ?? 'ScopeIQ' }];
 }
 
-function Logo({ compact }: { compact?: boolean }) {
+let sidebarExpanded = false;
+
+function Logo({ compact, onPress }: { compact?: boolean; onPress?: () => void }) {
   return (
-    <Pressable onPress={() => router.replace('/(tabs)')} accessibilityRole="button" accessibilityLabel="ScopeIQ home" style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+    <Pressable onPress={onPress ?? (() => router.replace('/(tabs)'))} accessibilityRole="button" accessibilityLabel={compact ? 'Expand navigation menu' : 'Collapse navigation menu'}
+      style={({ hovered }: any) => ({ flexDirection: 'row', alignItems: 'center', justifyContent: compact ? 'center' : 'flex-start', gap: 10, opacity: hovered ? 0.9 : 1 })}>
       <View style={{ width: 30, height: 30, borderRadius: 7, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' }}>
         <Feather name="radio" size={16} color="#fff" />
       </View>
@@ -70,21 +78,21 @@ function Logo({ compact }: { compact?: boolean }) {
   );
 }
 
-function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
+function SidebarNav({ compact, onNavigate }: { compact?: boolean; onNavigate?: () => void }) {
   const items = useNavItems();
   const pathname = usePathname();
   return (
     <View style={{ gap: 2 }}>
-      <Text style={{ color: 'rgba(148,163,184,0.85)', fontSize: 10.5, fontWeight: '600', letterSpacing: 0.8, textTransform: 'uppercase', paddingHorizontal: space(3), marginBottom: space(2) }}>Workspace</Text>
+      {!compact ? <Text style={{ color: 'rgba(148,163,184,0.85)', fontSize: 10.5, fontWeight: '600', letterSpacing: 0.8, textTransform: 'uppercase', paddingHorizontal: space(3), marginBottom: space(2) }}>Workspace</Text> : null}
       {items.map((item) => {
         const on = isActive(item, pathname);
         return (
-          <Pressable key={item.name} onPress={() => { onNavigate?.(); router.replace(item.href as any); }} accessibilityRole="link" accessibilityState={{ selected: on }}
-            style={({ hovered, pressed }: any) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, height: 36, paddingHorizontal: space(3), borderRadius: radius.md,
+          <Pressable key={item.name} onPress={() => { onNavigate?.(); router.replace(item.href as any); }} accessibilityRole="link" accessibilityLabel={item.label} accessibilityState={{ selected: on }}
+            style={({ hovered, pressed }: any) => ({ flexDirection: 'row', alignItems: 'center', justifyContent: compact ? 'center' : 'flex-start', gap: 10, height: 36, paddingHorizontal: compact ? 0 : space(3), borderRadius: radius.md,
               backgroundColor: on ? colors.navy2 : hovered ? 'rgba(255,255,255,0.05)' : 'transparent', opacity: pressed ? 0.85 : 1 })}>
             {on ? <View style={{ position: 'absolute', left: 0, top: 9, bottom: 9, width: 3, borderRadius: 2, backgroundColor: '#60A5FA' }} /> : null}
             <Feather name={item.icon} size={16} color={on ? '#fff' : 'rgba(203,213,225,0.75)'} />
-            <Text style={{ color: on ? '#fff' : 'rgba(226,232,240,0.82)', fontSize: 13.5, fontWeight: on ? '600' : '500' }}>{item.label}</Text>
+            {!compact ? <Text style={{ color: on ? '#fff' : 'rgba(226,232,240,0.82)', fontSize: 13.5, fontWeight: on ? '600' : '500' }}>{item.label}</Text> : null}
           </Pressable>
         );
       })}
@@ -92,13 +100,13 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
-function SidebarFooter() {
+function SidebarFooter({ compact }: { compact?: boolean }) {
   const { user } = useAuth();
   if (!user) return null;
   return (
-    <View style={{ borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.08)', paddingTop: space(3), paddingHorizontal: space(2), flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+    <View style={{ borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.08)', paddingTop: space(3), paddingHorizontal: compact ? 0 : space(2), flexDirection: 'row', alignItems: 'center', justifyContent: compact ? 'center' : 'flex-start', gap: 10 }}>
       <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#34D399' }} />
-      <Text style={{ color: 'rgba(203,213,225,0.75)', fontSize: 12 }} numberOfLines={1}>Connected to ScopeIQ API</Text>
+      {!compact ? <Text style={{ color: 'rgba(203,213,225,0.75)', fontSize: 12 }} numberOfLines={1}>Connected to ScopeIQ API</Text> : null}
     </View>
   );
 }
@@ -158,8 +166,7 @@ function UserMenu({ compact }: { compact?: boolean }) {
   );
 }
 
-function TopBar({ crumbs, onMenu, narrow }: { crumbs: Crumb[]; onMenu?: () => void; narrow: boolean }) {
-  const title = crumbs[crumbs.length - 1]?.label ?? '';
+function TopBar({ onMenu, narrow }: { crumbs?: Crumb[]; onMenu?: () => void; narrow: boolean }) {
   return (
     <View style={{ height: 60, flexDirection: 'row', alignItems: 'center', gap: space(3), paddingHorizontal: narrow ? space(3) : space(6), backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: colors.border, zIndex: 10 }}>
       {onMenu ? (
@@ -168,20 +175,7 @@ function TopBar({ crumbs, onMenu, narrow }: { crumbs: Crumb[]; onMenu?: () => vo
         </Pressable>
       ) : null}
       <View style={{ flex: 1, minWidth: 0 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, display: narrow && crumbs.length < 2 ? 'none' : 'flex' }}>
-          {!narrow ? <Text style={{ fontSize: 12, color: colors.faint }}>ScopeIQ</Text> : null}
-          {crumbs.map((c, i) => (
-            <React.Fragment key={`${c.label}-${i}`}>
-              {!narrow || i > 0 ? <Feather name="chevron-right" size={12} color={colors.faint} /> : null}
-              {c.href && i < crumbs.length - 1 ? (
-                <Pressable onPress={() => router.replace(c.href as any)}><Text style={{ fontSize: 12, color: colors.muted }}>{c.label}</Text></Pressable>
-              ) : (
-                <Text style={{ fontSize: 12, color: i === crumbs.length - 1 ? colors.text : colors.muted, fontWeight: i === crumbs.length - 1 ? '500' : '400' }} numberOfLines={1}>{c.label}</Text>
-              )}
-            </React.Fragment>
-          ))}
-        </View>
-        <Text style={{ fontSize: 16, fontWeight: '600', color: colors.text, letterSpacing: -0.2, marginTop: 1 }} numberOfLines={1}>{title}</Text>
+        <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text, letterSpacing: -0.2 }} numberOfLines={1}>ScopeIQ</Text>
       </View>
       <Bell />
       <View style={{ width: 1, height: 24, backgroundColor: colors.border }} />
@@ -195,15 +189,29 @@ export function AppShell({ children, crumbs }: { children: React.ReactNode; crum
   const { width } = useWindowDimensions();
   const narrow = width < 900;
   const [drawer, setDrawer] = useState(false);
+  const [expanded, setExpanded] = useState(sidebarExpanded);
   const trail = useCrumbs(crumbs);
 
-  const sidebar = (onNavigate?: () => void) => (
-    <View style={{ width: 236, backgroundColor: colors.navy, paddingHorizontal: space(3), paddingTop: space(5), paddingBottom: space(4), flex: narrow ? 1 : undefined }}>
-      <View style={{ paddingHorizontal: space(2), marginBottom: space(7) }}><Logo /></View>
-      <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}><SidebarNav onNavigate={onNavigate} /></ScrollView>
-      <SidebarFooter />
-    </View>
-  );
+  const toggleExpanded = () => {
+    setExpanded((prev) => {
+      const next = !prev;
+      sidebarExpanded = next;
+      return next;
+    });
+  };
+
+  const sidebar = (onNavigate?: () => void, forceExpanded = false) => {
+    const compact = !forceExpanded && !expanded;
+    return (
+      <View style={{ width: compact ? 64 : 236, backgroundColor: colors.navy, paddingHorizontal: compact ? space(2) : space(3), paddingTop: space(5), paddingBottom: space(4), flex: narrow ? 1 : undefined }}>
+        <View style={{ paddingHorizontal: compact ? 0 : space(2), marginBottom: space(7) }}>
+          <Logo compact={compact} onPress={forceExpanded ? () => { onNavigate?.(); router.replace('/(tabs)'); } : toggleExpanded} />
+        </View>
+        <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}><SidebarNav compact={compact} onNavigate={onNavigate} /></ScrollView>
+        <SidebarFooter compact={compact} />
+      </View>
+    );
+  };
 
   return (
     <View style={{ flex: 1, flexDirection: 'row', backgroundColor: colors.bg }}>
@@ -215,7 +223,7 @@ export function AppShell({ children, crumbs }: { children: React.ReactNode; crum
       {narrow ? (
         <Modal visible={drawer} transparent animationType="none" onRequestClose={() => setDrawer(false)}>
           <View style={{ flex: 1, flexDirection: 'row' }}>
-            <View style={{ width: 260 }}>{sidebar(() => setDrawer(false))}</View>
+            <View style={{ width: 260 }}>{sidebar(() => setDrawer(false), true)}</View>
             <Pressable style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.45)' }} onPress={() => setDrawer(false)} accessibilityLabel="Close navigation" />
           </View>
         </Modal>

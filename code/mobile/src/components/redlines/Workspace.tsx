@@ -1,7 +1,8 @@
 // Redlines and RFIs in one workspace, for the whole program (the sidebar page) or for one site (the site tab).
 // What each role is offered comes from the server's action lists, so a role sees buttons only for what it may do.
-import { router } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import * as DocumentPicker from 'expo-document-picker';
+import { router, useLocalSearchParams } from 'expo-router';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Image, Linking, Modal, Platform, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { api, ApiError, authedUrl } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
@@ -9,7 +10,7 @@ import { label, roleLabel, when } from '../../lib/format';
 import { Row as R } from '../../lib/types';
 import { useApi } from '../../lib/useApi';
 import { colors, radius, shadow, space, tint } from '../theme';
-import { Badge, Button, Card, Chips, Dialog, EmptyState, ErrorView, Icon, IconBadge, Loading, Muted, Select, SearchBox, SegmentedTabs, Stat } from '../ui';
+import { Badge, Banner, Button, Card, Chips, Dialog, EmptyState, ErrorView, Icon, IconBadge, Loading, Muted, Select, SearchBox, SegmentedTabs, Stat } from '../ui';
 import { WorkflowActions } from '../WorkflowActions';
 
 // ------------------------------------------------------------------ evidence (also used by the finding page and the BOM screens)
@@ -178,6 +179,88 @@ const SiteLink = ({ id }: { id: string }) => (
   </Pressable>
 );
 
+const SEND_RECIPIENTS = [
+  { key: 'AE_ENGINEER', label: 'A&E Engineer' },
+  { key: 'ADMIN', label: 'Admin' },
+  { key: 'RF_ENGINEER', label: 'RF Engineer' },
+  { key: 'CX_SP', label: 'Service Provider (CX SP)' },
+] as const;
+
+const toPartyLabel = (p?: string | null) =>
+  p === 'AE_ENGINEER' ? 'To A&E engineer'
+  : p === 'RF_ENGINEER' ? 'To RF engineer'
+  : p === 'CX_SP' ? 'To CX service provider'
+  : 'To Admin';
+
+function SendWithProofPanel({ endpoint, defaultTo, proof, sentInfo, onDone }: {
+  endpoint: string; defaultTo?: string | null; proof: R[]; sentInfo?: string | null; onDone: () => void;
+}) {
+  const [toParty, setToParty] = useState(defaultTo || 'AE_ENGINEER');
+  const [selectedProof, setSelectedProof] = useState<string[]>([]);
+  const [comment, setComment] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [doneMsg, setDoneMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<ApiError | null>(null);
+
+  const toggleProof = (pid: string) =>
+    setSelectedProof((cur) => (cur.includes(pid) ? cur.filter((x) => x !== pid) : [...cur, pid]));
+
+  const sendNow = async () => {
+    setBusy(true);
+    setErr(null);
+    setDoneMsg(null);
+    try {
+      await api.post(endpoint, { to_party: toParty, proof_ids: selectedProof, comment: comment.trim() || undefined });
+      const who = SEND_RECIPIENTS.find((r) => r.key === toParty)?.label ?? toParty;
+      setDoneMsg(`Sent to ${who}${selectedProof.length ? ` with ${selectedProof.length} proof item(s)` : ''}.`);
+      setComment('');
+      onDone();
+    } catch (e) {
+      setErr(e as ApiError);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Panel title="Send" icon="send" tone="info">
+      <Text style={{ fontSize: 12.5, color: colors.text, fontWeight: '600' }}>Send to</Text>
+      <Chips value={toParty} onChange={setToParty} options={SEND_RECIPIENTS.map((r) => ({ key: r.key, label: r.label }))} />
+      {proof.length ? (
+        <View style={{ gap: space(1.5), marginTop: space(1) }}>
+          <Text style={{ fontSize: 12.5, color: colors.text, fontWeight: '600' }}>
+            {`Attach proof (optional)${selectedProof.length ? ` · ${selectedProof.length} selected` : ''}`}
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space(2) }}>
+            {proof.map((p) => {
+              const pid = String(p.PROOF_ID);
+              const on = selectedProof.includes(pid);
+              return (
+                <Pressable key={pid} onPress={() => toggleProof(pid)}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: radius.md, borderWidth: 1,
+                    borderColor: on ? colors.accent : colors.border, backgroundColor: on ? colors.soft : '#fff' }}>
+                  <Icon name={on ? 'check-square' : 'square'} size={14} color={on ? colors.accent : colors.muted} />
+                  <Text style={{ fontSize: 12, color: colors.text }} numberOfLines={1}>{p.CAPTION || p.KIND || pid}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      ) : null}
+      <TextInput
+        style={{ minHeight: 52, borderWidth: 1, borderColor: colors.borderStrong, borderRadius: radius.md, padding: space(2.5), backgroundColor: '#fff', fontSize: 13, color: colors.text, marginTop: space(1) }}
+        multiline placeholder="Optional note for recipient..." placeholderTextColor="#A9B3C2" value={comment} onChangeText={setComment}
+      />
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: space(2) }}>
+        {doneMsg ? <Text style={{ fontSize: 12.5, color: colors.ok, fontWeight: '600' }}>{doneMsg}</Text>
+          : sentInfo ? <Muted>{`Last sent: ${sentInfo}`}</Muted> : <View />}
+        <Button small icon="send" title={busy ? 'Sending...' : 'Send'} disabled={busy} onPress={sendNow} />
+      </View>
+      {err ? <ErrorView error={err} /> : null}
+    </Panel>
+  );
+}
+
 // ------------------------------------------------------------------ a redline
 function RedlineDetail({ x, reload, showSite }: { x: R; reload: () => void; showSite: boolean }) {
   const { user } = useAuth();
@@ -208,6 +291,9 @@ function RedlineDetail({ x, reload, showSite }: { x: R; reload: () => void; show
         <View style={{ flex: 1, minWidth: 220, gap: 4 }}>
           {showSite ? <SiteLink id={x.SITE_ID} /> : null}
           <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text, letterSpacing: -0.2 }}>{`${x.DOC_TYPE} ${x.DOC_REVISION ?? ''} · sheet ${x.SHEET}`}</Text>
+          {x.RUN_ID ? (
+            <Muted>{`Run ${x.RUN_ID}${x.RUN_BY ? ` · by ${x.RUN_BY}${x.RUN_BY_NAME ? ` (${x.RUN_BY_NAME})` : ''}` : ''}${x.RUN_STARTED_AT ? ` · ${when(x.RUN_STARTED_AT)}` : ''}`}</Muted>
+          ) : null}
         </View>
         <Badge text={meta.text} color={meta.color} dot />
       </View>
@@ -238,6 +324,16 @@ function RedlineDetail({ x, reload, showSite }: { x: R; reload: () => void; show
         <Panel title="Status" icon="info"><Text style={{ fontSize: 13, color: colors.text }}>{waiting}</Text></Panel>
       )}
 
+      {['SCOPER', 'REVIEWER', 'ADMIN'].includes(user?.role ?? '') && group !== 'COMPLETED' && group !== 'REJECTED' ? (
+        <SendWithProofPanel
+          endpoint={`/redlines/${x.REDLINE_ID}/send`}
+          defaultTo="AE_ENGINEER"
+          proof={Array.isArray(x.PROOF) ? x.PROOF : []}
+          sentInfo={x.SENT_TO}
+          onDone={reload}
+        />
+      ) : null}
+
       {x.PDF_URL ? (
         <View style={{ flexDirection: 'row', gap: space(2), flexWrap: 'wrap' }}>
           <Button small kind="secondary" icon="file-text" title="Open redlined drawing (PDF)" onPress={() => Linking.openURL(authedUrl(x.PDF_URL))} />
@@ -253,15 +349,19 @@ function RedlineDetail({ x, reload, showSite }: { x: R; reload: () => void; show
 function RfiDetail({ r, reload, showSite }: { r: R; reload: () => void; showSite: boolean }) {
   const { user, can } = useAuth();
   const [answer, setAnswer] = useState(r.PROPOSED_ANSWER ?? '');
-  const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
-  const [msgBusy, setMsgBusy] = useState(false);
   const [err, setErr] = useState<ApiError | null>(null);
   const meta = rfiMeta(r.STATUS);
-  const toAe = r.TO_PARTY === 'AE_ENGINEER';
-  const target = toAe ? user?.role === 'AE_ENGINEER' : can('ADMIN', 'ERICSSON');
+  const target = r.TO_PARTY === 'AE_ENGINEER'
+    ? user?.role === 'AE_ENGINEER'
+    : r.TO_PARTY === 'RF_ENGINEER'
+      ? user?.role === 'RF_ENGINEER'
+      : r.TO_PARTY === 'CX_SP'
+        ? user?.role === 'CX_SP'
+        : can('ADMIN', 'ERICSSON');
   const canAnswer = r.STATUS === 'IN_REVIEW' && target;
-  const actions: string[] = (r.ACTIONS ?? []).filter((a: string) => a !== 'ANSWER');
+  const canSendPanel = r.STATUS === 'DRAFT' && can('SCOPER', 'REVIEWER', 'ADMIN');
+  const actions: string[] = (r.ACTIONS ?? []).filter((a: string) => a !== 'ANSWER' && !(canSendPanel && a === 'SUBMIT'));
   const hint: Record<string, string> = {
     START_REVIEW: 'takes this RFI so you can answer it.',
     SUBMIT: 'sends the RFI to its recipient.',
@@ -279,20 +379,6 @@ function RfiDetail({ r, reload, showSite }: { r: R; reload: () => void; showSite
       setBusy(false);
     }
   };
-  const sendMessage = async () => {
-    if (!message.trim()) return;
-    setMsgBusy(true);
-    setErr(null);
-    try {
-      await api.post(`/rfis/${r.RFI_ID}/comments`, { text: message.trim() });
-      setMessage('');
-      reload();
-    } catch (e) {
-      setErr(e as ApiError);
-    } finally {
-      setMsgBusy(false);
-    }
-  };
   const comments: R[] = Array.isArray(r.COMMENTS) ? r.COMMENTS : [];
   const findings: string[] = Array.isArray(r.DISC_IDS) ? r.DISC_IDS : [];
   const scoping = !['AE_ENGINEER', 'CX_SP'].includes(user?.role ?? '');
@@ -302,9 +388,12 @@ function RfiDetail({ r, reload, showSite }: { r: R; reload: () => void; showSite
         <View style={{ flex: 1, minWidth: 220, gap: 4 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: space(2), flexWrap: 'wrap' }}>
             {showSite ? <SiteLink id={r.SITE_ID} /> : null}
-            <Badge text={toAe ? 'To A&E engineer' : 'To Admin'} color={colors.neutral} />
+            <Badge text={toPartyLabel(r.TO_PARTY)} color={colors.neutral} />
           </View>
           <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text, letterSpacing: -0.2 }}>{r.SUBJECT}</Text>
+          {r.RUN_ID ? (
+            <Muted>{`Run ${r.RUN_ID}${r.RUN_BY ? ` · by ${r.RUN_BY}${r.RUN_BY_NAME ? ` (${r.RUN_BY_NAME})` : ''}` : ''}${r.RUN_STARTED_AT ? ` · ${when(r.RUN_STARTED_AT)}` : ''}`}</Muted>
+          ) : null}
         </View>
         <Badge text={meta.text} color={meta.color} dot />
       </View>
@@ -313,6 +402,22 @@ function RfiDetail({ r, reload, showSite }: { r: R; reload: () => void; showSite
       <Panel title="Question" icon="help-circle"><Text style={{ fontSize: 14, color: colors.text, lineHeight: 21 }}>{r.QUESTION}</Text></Panel>
       {r.PROPOSED_ANSWER && !r.ANSWER ? <Panel title="Proposed answer" icon="edit-3"><Text style={{ fontSize: 14, color: colors.text, lineHeight: 21 }}>{r.PROPOSED_ANSWER}</Text></Panel> : null}
       {r.ANSWER ? <Panel title="Answer" icon="check-circle" tone="ok"><Text style={{ fontSize: 14, color: colors.text, lineHeight: 21 }}>{r.ANSWER}</Text></Panel> : null}
+      {(r.PROOF ?? []).length ? (
+        <Panel title={`Proof & attachments (${r.PROOF.length})`} icon="paperclip">
+          {(r.PROOF as R[]).filter((p) => p.KIND === 'DOCUMENT').map((p) => (
+            <Pressable key={p.PROOF_ID} onPress={() => Linking.openURL(authedUrl(p.URL))}
+              style={({ hovered }: any) => ({ flexDirection: 'row', alignItems: 'center', gap: 8, padding: space(2.5), borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: hovered ? colors.surfaceAlt : '#fff' })}>
+              <Icon name="file-text" size={15} color={colors.accent} />
+              <Text style={{ flex: 1, fontSize: 13.5, fontWeight: '600', color: colors.text }} numberOfLines={1}>{p.CAPTION || 'Attachment'}</Text>
+              <Text style={{ fontSize: 12, color: colors.muted }}>{p.BASIS || 'Open'}</Text>
+              <Icon name="external-link" size={14} color={colors.muted} />
+            </Pressable>
+          ))}
+          {(r.PROOF as R[]).some((p) => p.KIND !== 'DOCUMENT') ? (
+            <ProofStrip proof={(r.PROOF as R[]).filter((p) => p.KIND !== 'DOCUMENT')} />
+          ) : null}
+        </Panel>
+      ) : null}
 
       {canAnswer ? (
         <Panel title="Your answer" icon="message-square" tone="info">
@@ -324,10 +429,10 @@ function RfiDetail({ r, reload, showSite }: { r: R; reload: () => void; showSite
           {err ? <ErrorView error={err} /> : null}
         </Panel>
       ) : r.STATUS === 'IN_REVIEW' ? (
-        <Panel title="Status" icon="clock"><Text style={{ fontSize: 13, color: colors.text }}>{`Waiting for ${toAe ? 'the A&E engineer' : 'Admin'} to answer.`}</Text></Panel>
+        <Panel title="Status" icon="clock"><Text style={{ fontSize: 13, color: colors.text }}>{`Waiting for ${toPartyLabel(r.TO_PARTY).replace(/^To /, '')} to answer.`}</Text></Panel>
       ) : null}
 
-      {actions.length || (r.STATUS !== 'CLOSED' && can('ADMIN', 'AE_ENGINEER')) ? (
+      {actions.length || (r.STATUS !== 'CLOSED' && can('ADMIN', 'AE_ENGINEER', 'RF_ENGINEER', 'CX_SP')) ? (
         <Panel title="Your action" icon="check-square" tone="info">
           {actions.map((a) => hint[a] ? <Text key={a} style={{ fontSize: 12.5, color: colors.text }}>{`${label(a)} ${hint[a]}`}</Text> : null)}
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space(2), marginTop: space(1) }}>
@@ -339,24 +444,25 @@ function RfiDetail({ r, reload, showSite }: { r: R; reload: () => void; showSite
         </Panel>
       ) : null}
 
-      <Panel title={`Messages (${comments.length})`} icon="message-circle">
-        {comments.map((c) => (
-          <View key={c.COMMENT_ID} style={{ paddingVertical: space(1.5), borderBottomWidth: 1, borderBottomColor: colors.border }}>
-            <Muted style={{ fontSize: 11.5 }}>{`${c.USER_ID} · ${when(c.CREATED_AT)}`}</Muted>
-            <Text style={{ fontSize: 13.5, color: colors.text, marginTop: 2 }}>{c.COMMENT_TEXT}</Text>
-          </View>
-        ))}
-        {r.STATUS !== 'CLOSED' ? (
-          <View style={{ gap: space(2), marginTop: comments.length ? space(2) : 0 }}>
-            <TextInput style={{ minHeight: 68, borderWidth: 1, borderColor: colors.borderStrong, borderRadius: radius.md, padding: space(3), backgroundColor: '#fff', fontSize: 13.5, color: colors.text }}
-              multiline placeholder="Send a message or note..." placeholderTextColor="#A9B3C2" value={message} onChangeText={setMessage} />
-            <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
-              <Button small icon="send" title={msgBusy ? 'Sending...' : 'Send message'} disabled={!message.trim() || msgBusy} onPress={sendMessage} />
+      {canSendPanel ? (
+        <SendWithProofPanel
+          endpoint={`/rfis/${r.RFI_ID}/send`}
+          defaultTo={r.TO_PARTY || 'AE_ENGINEER'}
+          proof={Array.isArray(r.PROOF) ? r.PROOF : []}
+          onDone={reload}
+        />
+      ) : null}
+
+      {comments.length ? (
+        <Panel title={`Messages (${comments.length})`} icon="message-circle">
+          {comments.map((c) => (
+            <View key={c.COMMENT_ID} style={{ paddingVertical: space(1.5), borderBottomWidth: 1, borderBottomColor: colors.border }}>
+              <Muted style={{ fontSize: 11.5 }}>{`${c.USER_ID} · ${when(c.CREATED_AT)}`}</Muted>
+              <Text style={{ fontSize: 13.5, color: colors.text, marginTop: 2 }}>{c.COMMENT_TEXT}</Text>
             </View>
-          </View>
-        ) : null}
-        {err ? <ErrorView error={err} /> : null}
-      </Panel>
+          ))}
+        </Panel>
+      ) : null}
 
       {scoping && findings.length ? (
         <Panel title="Raised from" icon="alert-triangle">
@@ -374,27 +480,151 @@ function RfiDetail({ r, reload, showSite }: { r: R; reload: () => void; showSite
 type Section = 'REDLINES' | 'RFIS';
 type Sort = 'NEW' | 'OLD' | 'SITE';
 
-export function RedlinesRfisWorkspace({ siteId }: { siteId?: string }) {
+function RequestRfiDialog({ open, fixedSiteId, onClose, onCreated }: { open: boolean; fixedSiteId?: string; onClose: () => void; onCreated: (rfiId: string) => void }) {
+  const sites = useApi<R[]>(open && !fixedSiteId ? '/sites' : null);
+  const [siteId, setSiteId] = useState(fixedSiteId ?? '');
+  const [toParty, setToParty] = useState<string>('AE_ENGINEER');
+  const [subject, setSubject] = useState('');
+  const [question, setQuestion] = useState('');
+  const [files, setFiles] = useState<DocumentPicker.DocumentPickerAsset[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<ApiError | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setSiteId(fixedSiteId ?? '');
+      setToParty('AE_ENGINEER');
+      setSubject('');
+      setQuestion('');
+      setFiles([]);
+      setErr(null);
+    }
+  }, [open, fixedSiteId]);
+
+  const siteOptions = (sites.data ?? []).map((s) => ({
+    key: s.SITE_ID,
+    label: s.SITE_NAME ? `${s.SITE_ID} · ${s.SITE_NAME}` : s.SITE_ID,
+  }));
+
+  const pickFiles = async () => {
+    const res = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true });
+    if (!res.canceled && res.assets?.length) {
+      setFiles((prev) => [...prev, ...res.assets]);
+    }
+  };
+
+  const submit = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const res = await api.post<R>('/rfis', { site_id: siteId, to_party: toParty, subject: subject.trim(), question: question.trim() });
+      for (const f of files) {
+        const form = new FormData();
+        if (Platform.OS === 'web' && (f as any).file) form.append('file', (f as any).file, f.name);
+        else form.append('file', { uri: f.uri, name: f.name, type: f.mimeType ?? 'application/octet-stream' } as unknown as Blob);
+        await api.upload(`/rfis/${res.RFI_ID}/attachments`, form);
+      }
+      onCreated(res.RFI_ID);
+    } catch (e) {
+      setErr(e as ApiError);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onClose={onClose} title="Request for Information" width={540} footer={
+      <>
+        <Button kind="secondary" small title="Cancel" onPress={onClose} />
+        <Button small icon="send" title={busy ? 'Sending…' : 'Request for Information'} disabled={busy || !siteId || !subject.trim() || !question.trim()} onPress={submit} />
+      </>
+    }>
+      <ScrollView style={{ maxHeight: 520 }}>
+        <View style={{ gap: space(3) }}>
+          {!fixedSiteId ? (
+            <View style={{ gap: 6, zIndex: 10 }}>
+              <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.text }}>Site</Text>
+              <Select value={siteId || null} onChange={(v) => setSiteId(v)} placeholder={sites.loading ? 'Loading sites…' : 'Select a site'} width={480} options={siteOptions} />
+            </View>
+          ) : null}
+          <View style={{ gap: 6 }}>
+            <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.text }}>Request from</Text>
+            <Chips value={toParty} onChange={setToParty} options={SEND_RECIPIENTS.map((r) => ({ key: r.key, label: r.label }))} />
+          </View>
+          <View style={{ gap: 6 }}>
+            <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.text }}>Subject</Text>
+            <TextInput
+              style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: space(3), paddingVertical: space(2), fontSize: 13.5, color: colors.text, backgroundColor: '#fff' }}
+              placeholder="Short summary of what is needed..."
+              placeholderTextColor="#A9B3C2"
+              value={subject}
+              onChangeText={setSubject}
+            />
+          </View>
+          <View style={{ gap: 6 }}>
+            <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.text }}>Question / Details</Text>
+            <TextInput
+              style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: space(3), paddingVertical: space(2.5), fontSize: 13.5, color: colors.text, minHeight: 90, backgroundColor: '#fff', textAlignVertical: 'top' }}
+              multiline
+              placeholder="Describe what information or document is needed..."
+              placeholderTextColor="#A9B3C2"
+              value={question}
+              onChangeText={setQuestion}
+            />
+          </View>
+          <View style={{ gap: 6 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.text }}>Attach proof documents (optional)</Text>
+              <Button small kind="secondary" icon="paperclip" title="Attach file" onPress={pickFiles} />
+            </View>
+            {files.map((f, idx) => (
+              <View key={`${f.name}-${idx}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, padding: space(2), borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceAlt }}>
+                <Icon name="file-text" size={14} color={colors.accent} />
+                <Text style={{ flex: 1, fontSize: 12.5, color: colors.text }} numberOfLines={1}>{f.name}</Text>
+                <Pressable onPress={() => setFiles((prev) => prev.filter((_, i) => i !== idx))} accessibilityLabel="Remove attachment">
+                  <Icon name="x" size={14} color={colors.muted} />
+                </Pressable>
+              </View>
+            ))}
+          </View>
+          {err ? <ErrorView error={err} /> : null}
+        </View>
+      </ScrollView>
+    </Dialog>
+  );
+}
+
+export function RedlinesRfisWorkspace({ siteId, initialSection, onGoCurrentPipeline }: { siteId?: string; initialSection?: Section; onGoCurrentPipeline?: () => void }) {
   const { user, can } = useAuth();
   const role = user?.role ?? '';
-  const q = siteId ? `?site_id=${siteId}` : '';
+  const params = useLocalSearchParams<{ section?: string; itemId?: string; runId?: string }>();
+  const runId = siteId ? params.runId : undefined;
+  const q = siteId ? `?site_id=${siteId}${runId ? `&run_id=${encodeURIComponent(runId)}` : ''}` : '';
   const redlines = useApi<R[]>(`/redlines${q}`);
   const rfis = useApi<R[]>(`/rfis${q}`);
   const { width } = useWindowDimensions();
   const wide = width >= 1100;
-  const [section, setSection] = useState<Section>('REDLINES');
+  const [section, setSection] = useState<Section>(params.section === 'RFIS' ? 'RFIS' : params.section === 'REDLINES' ? 'REDLINES' : (initialSection ?? 'REDLINES'));
   const [filter, setFilter] = useState<string>('ALL');
-  const [recipient, setRecipient] = useState<'ALL' | 'ADMIN' | 'AE_ENGINEER'>('ALL');
+  const [recipient, setRecipient] = useState<'ALL' | 'ADMIN' | 'AE_ENGINEER' | 'RF_ENGINEER' | 'CX_SP'>('ALL');
   const [sort, setSort] = useState<Sort>('NEW');
   const [query, setQuery] = useState('');
-  const [sel, setSel] = useState<string | null>(null);
+  const [sel, setSel] = useState<string | null>(params.itemId ?? null);
+  const [askOpen, setAskOpen] = useState(false);
+
+  useEffect(() => {
+    if (params.section === 'RFIS' || params.section === 'REDLINES') setSection(params.section);
+    if (params.itemId) setSel(params.itemId);
+  }, [params.section, params.itemId]);
 
   const redList = redlines.data ?? [];
   const rfiAll = rfis.data ?? [];
   const reload = () => { void redlines.reload(); void rfis.reload(); };
-  const isMine = (r: R) => (section === 'REDLINES' ? (r.ACTIONS ?? []).length > 0 : (r.STATUS === 'IN_REVIEW' && (r.TO_PARTY === 'AE_ENGINEER' ? role === 'AE_ENGINEER' : can('ADMIN', 'ERICSSON'))) || (r.ACTIONS ?? []).some((a: string) => a !== 'ANSWER'));
+  const isMine = (r: R) => (section === 'REDLINES'
+    ? (r.ACTIONS ?? []).length > 0
+    : (r.STATUS === 'IN_REVIEW' && (r.TO_PARTY === role || (!['AE_ENGINEER', 'RF_ENGINEER', 'CX_SP'].includes(r.TO_PARTY) && can('ADMIN', 'ERICSSON')))) || (r.ACTIONS ?? []).some((a: string) => a !== 'ANSWER'));
 
-  const rfiList = useMemo(() => rfiAll.filter((r) => recipient === 'ALL' || (recipient === 'AE_ENGINEER' ? r.TO_PARTY === 'AE_ENGINEER' : r.TO_PARTY !== 'AE_ENGINEER')), [rfiAll, recipient]);
+  const rfiList = useMemo(() => rfiAll.filter((r) => recipient === 'ALL' || r.TO_PARTY === recipient), [rfiAll, recipient]);
   const items = section === 'REDLINES' ? redList : rfiList;
   const counts = useMemo(() => {
     const c: Record<string, number> = { ALL: items.length, MINE: items.filter(isMine).length };
@@ -454,7 +684,7 @@ export function RedlinesRfisWorkspace({ siteId }: { siteId?: string }) {
         </View>
         <Text style={{ fontSize: 13.5, fontWeight: '600', color: colors.text, marginTop: 4 }} numberOfLines={2}>{section === 'REDLINES' ? x.MARKUP ?? '-' : x.SUBJECT ?? '-'}</Text>
         <Text style={{ fontSize: 12, color: colors.muted, marginTop: 2 }} numberOfLines={1}>
-          {[section === 'REDLINES' ? `${x.DOC_TYPE} ${x.DOC_REVISION ?? ''} · sheet ${x.SHEET}` : (x.TO_PARTY === 'AE_ENGINEER' ? 'To A&E engineer' : 'To Admin'), ago(stamp(x))].filter(Boolean).join('  ·  ')}
+          {[section === 'REDLINES' ? `${x.DOC_TYPE} ${x.DOC_REVISION ?? ''} · sheet ${x.SHEET}` : toPartyLabel(x.TO_PARTY), ago(stamp(x))].filter(Boolean).join('  ·  ')}
         </Text>
       </Pressable>
     );
@@ -465,8 +695,19 @@ export function RedlinesRfisWorkspace({ siteId }: { siteId?: string }) {
 
   return (
     <View style={{ gap: space(4) }}>
-      <SegmentedTabs<Section> value={section} onChange={(v) => { setSection(v); setFilter('ALL'); setSel(null); }}
-        tabs={[{ key: 'REDLINES', label: 'Redlines', icon: 'edit-3', count: redList.length }, { key: 'RFIS', label: 'RFIs', icon: 'help-circle', count: rfiAll.length }]} />
+      {runId ? (
+        <Banner kind="info" title={`Viewing redlines & RFIs from pipeline run ${runId}`}
+          action={onGoCurrentPipeline ? <Button small kind="secondary" icon="arrow-right" title="Back to latest run" onPress={onGoCurrentPipeline} /> : undefined}>
+          Showing the historical redlines and RFIs recorded in this run.
+        </Banner>
+      ) : null}
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: space(3) }}>
+        <SegmentedTabs<Section> value={section} onChange={(v) => { setSection(v); setFilter('ALL'); setSel(null); }}
+          tabs={[{ key: 'REDLINES', label: 'Redlines', icon: 'edit-3', count: redList.length }, { key: 'RFIS', label: 'RFIs', icon: 'help-circle', count: rfiAll.length }]} />
+        {section === 'RFIS' && can('SCOPER', 'REVIEWER', 'ADMIN') ? (
+          <Button small icon="plus" title="Request for Information" onPress={() => setAskOpen(true)} />
+        ) : null}
+      </View>
 
       <View style={{ flexDirection: 'row', gap: space(3), flexWrap: 'wrap' }}>
         <Stat label={section === 'REDLINES' ? 'Redlines' : 'RFIs'} value={counts.ALL} icon={section === 'REDLINES' ? 'edit-3' : 'help-circle'} />
@@ -481,9 +722,9 @@ export function RedlinesRfisWorkspace({ siteId }: { siteId?: string }) {
 
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: space(3), flexWrap: 'wrap', zIndex: 5 }}>
         <SearchBox value={query} onChangeText={setQuery} placeholder={section === 'RFIS' ? 'Search subject, question or site' : 'Search markup, sheet or site'} style={{ flex: 1, minWidth: 240 }} />
-        {section === 'RFIS' && role !== 'AE_ENGINEER' ? (
-          <Select<'ALL' | 'ADMIN' | 'AE_ENGINEER'> value={recipient} width={190} onChange={(v) => { setRecipient(v); setFilter('ALL'); }}
-            options={[{ key: 'ALL', label: 'All recipients' }, { key: 'ADMIN', label: 'To Admin' }, { key: 'AE_ENGINEER', label: 'To A&E engineer' }]} />
+        {section === 'RFIS' && !['AE_ENGINEER', 'RF_ENGINEER', 'CX_SP'].includes(role) ? (
+          <Select<'ALL' | 'ADMIN' | 'AE_ENGINEER' | 'RF_ENGINEER' | 'CX_SP'> value={recipient} width={210} onChange={(v) => { setRecipient(v); setFilter('ALL'); }}
+            options={[{ key: 'ALL', label: 'All recipients' }, { key: 'AE_ENGINEER', label: 'To A&E engineer' }, { key: 'RF_ENGINEER', label: 'To RF engineer' }, { key: 'CX_SP', label: 'To CX service provider' }, { key: 'ADMIN', label: 'To Admin' }]} />
         ) : null}
         <Select<Sort> value={sort} width={170} onChange={setSort} options={[{ key: 'NEW', label: 'Newest first' }, { key: 'OLD', label: 'Oldest first' }, ...(siteId ? [] : [{ key: 'SITE' as Sort, label: 'By site' }])]} />
       </View>
@@ -512,6 +753,12 @@ export function RedlinesRfisWorkspace({ siteId }: { siteId?: string }) {
           </>
         )
       ) : null}
+      <RequestRfiDialog
+        open={askOpen}
+        fixedSiteId={siteId}
+        onClose={() => setAskOpen(false)}
+        onCreated={(rfiId) => { setAskOpen(false); setSection('RFIS'); setFilter('ALL'); setSel(rfiId); reload(); }}
+      />
     </View>
   );
 }

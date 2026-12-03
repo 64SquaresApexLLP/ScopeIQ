@@ -81,12 +81,53 @@ def site_actions(site_id: str, limit: int = 50, user: dict = Depends(current_use
     names = _user_names(r)
     rows = r.select("AUDIT.AUDIT_LOG", {"SITE_ID": site_id}, order_by="EVENT_TS DESC", limit=limit)
     wf_events = r.select("WF.WORKFLOW_EVENT", {"SITE_ID": site_id}, order_by="EVENT_TS DESC", limit=200)
+    rfis_by_id = {x["RFI_ID"]: x for x in r.select("CORE.RFI", {"SITE_ID": site_id}) if x.get("RFI_ID")}
+    redlines_by_id = {x["REDLINE_ID"]: x for x in r.select("CORE.REDLINE", {"SITE_ID": site_id}) if x.get("REDLINE_ID")}
+    discs_by_id = {x["DISC_ID"]: x for x in r.select("CORE.DISCREPANCY", {"SITE_ID": site_id}) if x.get("DISC_ID")}
     wf_by_key: dict[tuple, dict] = {}
     for ev in wf_events:
         wf_by_key.setdefault((ev.get("ENTITY_TYPE"), ev.get("ENTITY_ID"), ev.get("CORRELATION_ID")), ev)
     for row in rows:
         uid = (row.get("ACTOR_USER_ID") or "").lower()
         row["ACTOR_NAME"] = names.get(uid)
+        etype, eid = row.get("ENTITY_TYPE"), row.get("ENTITY_ID")
+        if etype == "RFI" and eid:
+            rfi = rfis_by_id.get(eid)
+            after = row.get("AFTER_VALUE") if isinstance(row.get("AFTER_VALUE"), dict) else {}
+            if rfi:
+                row["DETAIL"] = {
+                    "subject": rfi.get("SUBJECT"),
+                    "question": rfi.get("QUESTION"),
+                    "answer": rfi.get("ANSWER"),
+                    "to_party": rfi.get("TO_PARTY"),
+                    "status": rfi.get("STATUS"),
+                }
+            elif after.get("subject") or after.get("to_party"):
+                row["DETAIL"] = {
+                    "subject": after.get("subject"),
+                    "to_party": after.get("to_party"),
+                }
+        elif etype == "REDLINE" and eid and eid in redlines_by_id:
+            rl = redlines_by_id[eid]
+            row["DETAIL"] = {
+                "doc_type": rl.get("DOC_TYPE"),
+                "doc_revision": rl.get("DOC_REVISION"),
+                "sheet": rl.get("SHEET"),
+                "markup": rl.get("MARKUP"),
+                "change_from": rl.get("CHANGE_FROM"),
+                "change_to": rl.get("CHANGE_TO"),
+                "status": rl.get("STATUS"),
+            }
+        elif etype == "DISCREPANCY" and eid and eid in discs_by_id:
+            dc = discs_by_id[eid]
+            row["DETAIL"] = {
+                "title": dc.get("TITLE"),
+                "rule_id": dc.get("RULE_ID"),
+                "severity": dc.get("SEVERITY"),
+                "description": dc.get("DESCRIPTION"),
+                "target_doc": dc.get("TARGET_DOC"),
+                "status": dc.get("STATUS"),
+            }
         if row.get("ACTION") == "TRANSITION":
             ev = wf_by_key.get((row.get("ENTITY_TYPE"), row.get("ENTITY_ID"), row.get("CORRELATION_ID")))
             if ev:

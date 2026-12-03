@@ -52,7 +52,7 @@ class WorkflowEngine:
         """True once a site's package has left the scoping team: with the SP or Ericsson, or approved (locked). Read from the workflow
         reference (IS_LOCKED / OWNER_ROLE), so a change to the lifecycle there changes this too."""
         s = self.state_row("SITE_SCOPING", state)
-        return bool(s and (s["IS_LOCKED"] == "Y" or s["OWNER_ROLE"] not in ("SCOPER", "REVIEWER")))
+        return bool(s and (s["IS_LOCKED"] == "Y" or (s["OWNER_ROLE"] not in ("SCOPER", "REVIEWER", "RF_ENGINEER") and s.get("STATE") != "ADMIN_REVIEW")))
 
     def actions(self, entity: str, state: str, role: str | None = None) -> list[dict]:
         out = []

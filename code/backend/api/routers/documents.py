@@ -87,7 +87,7 @@ async def upload(site_id: str, doc_type: str = Form(...), file: UploadFile = Fil
                  confirm_update: bool = Form(default=False),
                  replace_file: str | None = Form(default=None),
                  action: str | None = Form(default=None),
-                 user: dict = Depends(require("SCOPER", "AE_ENGINEER", "DRONE_VENDOR", "CX_SP", "ERICSSON"))):
+                 user: dict = Depends(require("SCOPER", "AE_ENGINEER", "DRONE_VENDOR", "CX_SP", "ERICSSON", "RF_ENGINEER"))):
     repo().get("CORE.SITE", SITE_ID=site_id)
     if user.get("role") == "AE_ENGINEER":
         from scopeiq.common.errors import PermissionDenied
@@ -247,7 +247,17 @@ async def upload(site_id: str, doc_type: str = Form(...), file: UploadFile = Fil
         source="api",
     )
 
+    pipeline_run = None
+    has_prior_run = bool(repo().select("CORE.PIPELINE_RUN", {"SITE_ID": site_id}))
+    if not is_dup and has_prior_run:
+        try:
+            from api.deps import pipeline
+            pipeline_run = pipeline().start_site(site_id, triggered_by=user["sub"])
+        except Exception:
+            pass
+
     out = dict(row)
+    out["pipeline_run"] = pipeline_run
     out["is_duplicate"] = is_dup
     out["duplicate_of"] = inspection.existing_file if is_dup else None
     out["is_updated"] = is_upd

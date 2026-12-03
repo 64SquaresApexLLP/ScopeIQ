@@ -101,6 +101,11 @@ export default function Discrepancy() {
             <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: space(4) }}>
               <WhereChip x={x} />
               <Text style={{ fontSize: 12, color: colors.faint, fontFamily: font.mono }}>{x.DISC_ID}</Text>
+              {x.RUN_ID ? (
+                <Text style={{ fontSize: 12, color: colors.muted, fontFamily: font.mono }}>
+                  {`${x.RUN_ID}${x.RUN_BY ? ` · by ${x.RUN_BY}${x.RUN_BY_NAME ? ` (${x.RUN_BY_NAME})` : ''}` : ''}${x.RUN_STARTED_AT ? ` · ${when(x.RUN_STARTED_AT)}` : ''}`}
+                </Text>
+              ) : null}
             </View>
           </View>
         </View>

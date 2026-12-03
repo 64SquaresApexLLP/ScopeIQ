@@ -31,7 +31,7 @@ export function RunResult({ run, siteId }: { run: PipelineRun; siteId: string })
         </Row>
         {saved ? (
           <Row style={{ gap: space(2), flexWrap: 'wrap' }}>
-            <Button small title="View in Redlines tab" onPress={() => router.push({ pathname: '/site/[id]', params: { id: siteId, tab: 'redlines' } })} />
+            <Button small title="View in Redlines tab" onPress={() => router.push({ pathname: '/site/[id]', params: { id: siteId, tab: 'redlines', runId: run.RUN_ID } })} />
             <Button small kind="secondary" title="Open drawing" onPress={() => Linking.openURL(authedUrl(`/files/${pdf}`))} />
           </Row>
         ) : null}

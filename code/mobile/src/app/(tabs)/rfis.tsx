@@ -9,7 +9,7 @@ import { useAuth } from '../../lib/auth';
 
 export default function RfisScreen() {
   const { can, user } = useAuth();
-  if (!can('ADMIN', 'AE_ENGINEER', 'SCOPER', 'REVIEWER', 'ERICSSON')) {
+  if (!can('ADMIN', 'AE_ENGINEER', 'SCOPER', 'REVIEWER', 'ERICSSON', 'RF_ENGINEER', 'CX_SP')) {
     return (
       <View style={[s.screen, { alignItems: 'center', justifyContent: 'center', padding: space(8) }]}>
         <IconBadge name="lock" color={colors.muted} size={56} />
@@ -24,8 +24,8 @@ export default function RfisScreen() {
   return (
     <ScrollView style={s.screen} contentContainerStyle={[s.content, { maxWidth: 1440, width: '100%', alignSelf: 'center' }]}>
       <PageHeader title="Redlines & RFIs"
-        subtitle={user?.role === 'AE_ENGINEER' ? 'The drawing corrections and questions sent to your firm.' : 'Drawing corrections with their drone evidence, and requests for information, across the sites.'} />
-      <RedlinesRfisWorkspace />
+        subtitle={user?.role === 'AE_ENGINEER' ? 'The drawing corrections and questions sent to your firm.' : undefined} />
+      <RedlinesRfisWorkspace initialSection={user?.role === 'SCOPER' || user?.role === 'RF_ENGINEER' || user?.role === 'CX_SP' ? 'RFIS' : undefined} />
     </ScrollView>
   );
 }

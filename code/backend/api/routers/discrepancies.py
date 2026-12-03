@@ -4,12 +4,31 @@ import uuid
 
 from fastapi import APIRouter, Depends
 
-from api.deps import current_user, repo, require, site_scope, workflow
+from api.deps import current_user, ref as reference, repo, require, site_scope, workflow
 from api.schemas import AeRevisionIn, AssignIn, CommentIn, TransitionIn
 from scopeiq.common.audit import AuditTrail
 from scopeiq.db.repository import now_iso
 
 router = APIRouter(prefix="/discrepancies", tags=["discrepancies"])
+
+
+def _attach_run_info(r, items: list[dict]) -> None:
+    if not items:
+        return
+    names = {u["USER_ID"].lower(): u["DISPLAY_NAME"] for u in reference().rows("users") if u.get("USER_ID") and u.get("DISPLAY_NAME")}
+    for u in r.select("CORE.USER_LOGIN"):
+        if u.get("USERNAME") and u.get("DISPLAY_NAME"):
+            names[u["USERNAME"].lower()] = u["DISPLAY_NAME"]
+    runs_by_id = {run["RUN_ID"]: run for run in r.select("CORE.PIPELINE_RUN") if run.get("RUN_ID")}
+    for d in items:
+        rid = d.get("LAST_SEEN_RUN") or d.get("RUN_ID")
+        run = runs_by_id.get(rid) if rid else None
+        d["RUN_ID"] = rid or d.get("RUN_ID")
+        if run:
+            by = run.get("TRIGGERED_BY") or "system"
+            d["RUN_BY"] = by
+            d["RUN_BY_NAME"] = names.get(by.lower())
+            d["RUN_STARTED_AT"] = run.get("STARTED_AT")
 
 
 def _allowed_sites(user):
@@ -74,11 +93,16 @@ def _enrich_discrepancy(d: dict, redlines_by_disc: dict[str, list], user_role: s
 
 @router.get("")
 def list_discrepancies(site_id: str | None = None, status: str | None = None, outcome: str | None = None, severity: str | None = None,
-                       rule_id: str | None = None, assigned_to: str | None = None, user: dict = Depends(current_user)):
+                       rule_id: str | None = None, assigned_to: str | None = None, run_id: str | None = None, user: dict = Depends(current_user)):
     r = repo()
     where = {k.upper(): v for k, v in dict(site_id=site_id, status=status, outcome=outcome, severity=severity, rule_id=rule_id,
                                             assigned_to=assigned_to).items() if v}
     rows = r.select("CORE.DISCREPANCY", where or None, order_by="SITE_ID, SEVERITY, RULE_ID")
+    if run_id:
+        rows = [d for d in rows if run_id in (d.get("LAST_SEEN_RUN"), d.get("FIRST_SEEN_RUN"), d.get("RUN_ID"))]
+    else:
+        latest_by_site = {s["SITE_ID"]: s.get("LAST_RUN_ID") for s in r.select("CORE.SITE", {"SITE_ID": site_id} if site_id else None) if s.get("LAST_RUN_ID")}
+        rows = [d for d in rows if d.get("SITE_ID") not in latest_by_site or (d.get("LAST_SEEN_RUN") or d.get("RUN_ID")) == latest_by_site[d["SITE_ID"]]]
     allowed = _allowed_sites(user)
     wf = workflow()
 
@@ -116,6 +140,7 @@ def list_discrepancies(site_id: str | None = None, status: str | None = None, ou
         d["HISTORY"] = disc_evts
 
         out.append(d)
+    _attach_run_info(r, out)
     return out
 
 
@@ -136,6 +161,7 @@ def get_discrepancy(disc_id: str, user: dict = Depends(current_user)):
         evts.extend(r.select("WF.WORKFLOW_EVENT", {"ENTITY_TYPE": "REDLINE", "ENTITY_ID": rl["REDLINE_ID"]}))
     evts.sort(key=lambda x: str(x.get("EVENT_TS", "")))
     d["HISTORY"] = evts
+    _attach_run_info(r, [d])
     return d
 
 
