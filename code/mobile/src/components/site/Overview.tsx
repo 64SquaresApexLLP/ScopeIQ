@@ -402,7 +402,7 @@ function Register({ d, docs, counts, filter, setFilter, onPreview }: {
 // ------------------------------------------------------------------ screen
 export function Overview({ d }: { d: SiteDetail; reload: () => void }) {
   const { can, user } = useAuth();
-  const forProvider = user?.role === 'CX_SP';      // a provider is shown the site itself, no documents and no scoping status
+  const forProvider = user?.role === 'CX_SP' || user?.role === 'RF_ENGINEER';      // same clean site overview as CX SP, without internal pipeline/scoping details
   const st = d.site;
   const docs = d.documents ?? [];
   const check = d.revision_check;

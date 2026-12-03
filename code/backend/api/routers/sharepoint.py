@@ -948,7 +948,7 @@ from scopeiq.services.document_compare import inspect_file_against_site
 
 @router.post("/sharepoint/sites/{site_id}/check-content")
 async def check_content(site_id: str, file: UploadFile = File(...), doc_type: str | None = Form(default=None),
-                        user: dict = Depends(require("ADMIN", "AE_ENGINEER"))):
+                        user: dict = Depends(require("ADMIN", "AE_ENGINEER", "RF_ENGINEER"))):
     """Pre-upload inspection for SharePoint: checks if file data is NEW, DUPLICATE, or UPDATED with additions."""
     sid = validate_site_id(site_id)
     store = get_store()
@@ -1016,7 +1016,7 @@ def _advance_related_rfis_on_upload(site_id: str, doc_type: str, file_name: str,
 @router.post("/sharepoint/sites/{site_id}/upload")
 async def upload(site_id: str, file: UploadFile = File(...), doc_type: str | None = Form(default=None),
                  replace_file: str | None = Form(default=None), confirm_duplicate: bool = Form(default=False),
-                 user: dict = Depends(require("ADMIN", "AE_ENGINEER"))):
+                 user: dict = Depends(require("ADMIN", "AE_ENGINEER", "RF_ENGINEER"))):
     """Upload one file into the selected site's folder. The site comes from the path, so a file can only go to that one site."""
     sid = validate_site_id(site_id)
     store = get_store()
@@ -1062,7 +1062,7 @@ async def upload(site_id: str, file: UploadFile = File(...), doc_type: str | Non
     sync_site_documents_to_db(sid, repo())
     resolved_rfis = _advance_related_rfis_on_upload(sid, saved.get("doc_type") or doc_type or "", saved["name"], user) if user.get("role") == "ADMIN" and inspection.status != "DUPLICATE" else []
     pipeline_run = None
-    if inspection.status != "DUPLICATE" and repo().select("CORE.SITE", {"SITE_ID": sid}):
+    if inspection.status != "DUPLICATE" and repo().select("CORE.SITE", {"SITE_ID": sid}) and repo().select("CORE.PIPELINE_RUN", {"SITE_ID": sid}):
         try:
             from api.deps import pipeline
             pipeline_run = pipeline().start_site(sid, triggered_by=user["sub"])

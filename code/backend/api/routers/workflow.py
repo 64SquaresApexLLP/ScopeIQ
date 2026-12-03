@@ -13,7 +13,7 @@ router = APIRouter(prefix="/workflow", tags=["workflow"])
 
 # Site actions after which the BOM revision moves with the site. The revision is locked while the provider reviews it, so what the provider agrees to
 # is what is approved; a change request or a rework ends in the next revision (the pipeline creates it on the next run).
-HANDSHAKE_ACTIONS = ("SUBMIT_TO_SP", "AGREE", "REQUEST_CHANGES", "APPROVE_FBA")
+HANDSHAKE_ACTIONS = ("SUBMIT_REVIEW", "SUBMIT_TO_ADMIN", "RETURN_TO_SCOPER", "SUBMIT_TO_SP", "AGREE", "REQUEST_CHANGES", "APPROVE_FBA")
 # older sites only: a revision made before revisions followed the site is moved straight to the state these lead to
 LEGACY_CATCH_UP = ("AGREE", "APPROVE_FBA")
 
@@ -81,7 +81,10 @@ def transition(entity: str, entity_id: str, body: TransitionIn, user: dict = Dep
                 details={"site_id": site_id, "action": body.action})
         if body.action.upper() == "SUBMIT_TO_SP" and not (r.get("CORE.SITE", SITE_ID=site_id).get("CX_SP") or "").strip():
             raise ValidationError("Choose the service provider for this site before sending the BOM to them.", details={"site_id": site_id})
-        if body.action.upper() in ("SUBMIT_TO_SP", "SUBMIT_REVIEW") and rev and not bom_revisions.is_draft(rev):
+        if body.action.upper() == "SUBMIT_REVIEW" and rev and not bom_revisions.is_draft(rev):
+            raise ValidationError(f"{rev['REV_LABEL']} has already been sent. Start the next revision (or run the pipeline again) before sending the BOM again.",
+                                  details={"site_id": site_id, "revision": rev["REV_LABEL"], "status": rev["STATUS"]})
+        if body.action.upper() == "SUBMIT_TO_SP" and rev and rev.get("STATUS") not in ("DRAFT", "IN_REVIEW"):
             raise ValidationError(f"{rev['REV_LABEL']} has already been sent. Start the next revision (or run the pipeline again) before sending the BOM again.",
                                   details={"site_id": site_id, "revision": rev["REV_LABEL"], "status": rev["STATUS"]})
 

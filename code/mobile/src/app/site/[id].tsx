@@ -1,5 +1,5 @@
-import { useLocalSearchParams } from 'expo-router';
-import React, { useState } from 'react';
+import { router, useLocalSearchParams } from 'expo-router';
+import React, { useEffect, useState } from 'react';
 import { RefreshControl, ScrollView, Text, View } from 'react-native';
 import { AppShell } from '../../components/NavBar';
 import { BomView } from '../../components/site/BomView';
@@ -14,7 +14,7 @@ import { Badge, ErrorView, Icon, IconName, Loading, s, Tabs } from '../../compon
 import { useAuth } from '../../lib/auth';
 import { clean } from '../../lib/format';
 import { SiteDetail } from '../../lib/types';
-import { useApi } from '../../lib/useApi';
+import { mutateApi, useApi } from '../../lib/useApi';
 
 type Tab = 'overview' | 'pipeline' | 'discrepancies' | 'redlines' | 'bom' | 'handshake' | 'drawings' | 'scope';
 type TabDef = { key: Tab; label: string; icon: IconName };
@@ -67,18 +67,27 @@ export default function Site() {
   const { user } = useAuth();
   const isAe = user?.role === 'AE_ENGINEER';
   const isSp = user?.role === 'CX_SP';
+  const isRf = user?.role === 'RF_ENGINEER';
+  const RF_TABS: Tab[] = ['overview', 'redlines', 'bom', 'handshake'];
   const tabs: TabDef[] = isAe
     ? ALL_TABS.filter((t) => t.key === 'redlines')
     : isSp
       ? SP_TABS.map((k) => ALL_TABS.find((t) => t.key === k)!)
-      : ALL_TABS.filter((t) => t.key !== 'drawings' && t.key !== 'scope');
+      : isRf
+        ? RF_TABS.map((k) => ALL_TABS.find((t) => t.key === k)!)
+        : ALL_TABS.filter((t) => t.key !== 'drawings' && t.key !== 'scope');
   const { id, tab: initial } = useLocalSearchParams<{ id: string; tab?: Tab }>();
   const defaultTab: Tab = isAe
     ? 'redlines'
     : isSp
       ? 'overview'
-      : initial && ALL_TABS.some((t) => t.key === initial) ? (initial as Tab) : 'overview';
+      : initial && ALL_TABS.some((t) => t.key === initial) && (!isRf || RF_TABS.includes(initial)) ? (initial as Tab) : 'overview';
   const [tab, setTab] = useState<Tab>(defaultTab);
+  useEffect(() => {
+    if (initial && ALL_TABS.some((t) => t.key === initial) && !isAe && (!isSp || SP_TABS.includes(initial)) && (!isRf || RF_TABS.includes(initial))) {
+      setTab(initial as Tab);
+    }
+  }, [initial, isAe, isSp, isRf]);
   const activeTab: Tab = isAe ? 'redlines' : tab;
   const [key, setKey] = useState(0);
   const d = useApi<SiteDetail>(`/sites/${id}`);
@@ -102,10 +111,10 @@ export default function Site() {
           ) : (
             <View key={`${activeTab}-${key}`}>
               {!isAe && activeTab === 'overview' && <Overview d={d.data} reload={d.reload} />}
-              {!isAe && !isSp && activeTab === 'pipeline' && <Pipeline siteId={id} siteName={d.data.site?.SITE_NAME} onFinished={d.reload} onOpenTab={(t) => setTab(t)} />}
+              {!isAe && !isSp && !isRf && activeTab === 'pipeline' && <Pipeline siteId={id} siteName={d.data.site?.SITE_NAME} onFinished={d.reload} onOpenTab={(t, rid) => { router.setParams({ runId: rid ?? undefined }); setTab(t); }} />}
               {!isAe && !isSp && activeTab === 'handshake' && <Handshake siteId={id} />}
-              {!isAe && !isSp && activeTab === 'discrepancies' && <Discrepancies siteId={id} />}
-              {!isSp && activeTab === 'redlines' && <Redlines siteId={id} />}
+              {!isAe && !isSp && !isRf && activeTab === 'discrepancies' && <Discrepancies siteId={id} onGoCurrentDiscrepancies={() => { router.setParams({ runId: undefined }); mutateApi(); }} />}
+              {!isSp && activeTab === 'redlines' && <Redlines siteId={id} onGoCurrentPipeline={() => { router.setParams({ runId: undefined }); mutateApi(); setTab('pipeline'); }} />}
               {!isAe && !isSp && activeTab === 'bom' && <BomView siteId={id} />}
               {isSp && activeTab === 'drawings' && <ProviderDrawings siteId={id} />}
               {isSp && activeTab === 'scope' && <ProviderScope siteId={id} />}

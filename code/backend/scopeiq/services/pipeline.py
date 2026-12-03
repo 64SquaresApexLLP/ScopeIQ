@@ -267,6 +267,7 @@ class PipelineService:
                                 _count(d.severity for d in discs) | {"comparisons": len(checked), "rules": len({d.rule_id for d in discs})})
                 redline_files: dict = {}
                 decision = None
+                redlines, rfis = [], []
                 if stage_on("REDLINES"):
                     with prog.step("REDLINES"):
                         self._apply_live_status(facts.site_id, discs)
@@ -302,7 +303,7 @@ class PipelineService:
                             design_summary["bom"] = res.summary() | {"issue_list": [i.__dict__ for i in res.issues], "trunk": res.trunk,
                                                                      "rulebook": rb.summary()}
                 if not stage_on("GENERATE"):
-                    return self._finish_after_reconcile(run_id, site_id, facts, discs, comparisons, decision, redline_files, design_summary)
+                    return self._finish_after_reconcile(run_id, site_id, facts, discs, comparisons, decision, redline_files, design_summary, redlines=redlines, rfis=rfis)
                 with prog.step("DELTA"):
                     as_drawn_m = build_model(facts, self.ref, AS_DRAWN, discs)
                     final_m = build_model(facts, self.ref, FINAL, discs)
@@ -357,14 +358,30 @@ class PipelineService:
                 raise
 
     def _finish_after_reconcile(self, run_id: str, site_id: str, facts: SiteFacts, discs, comparisons: list[dict], decision=None,
-                                redline_files: dict | None = None, design: dict | None = None) -> dict:
+                                redline_files: dict | None = None, design: dict | None = None, redlines=(), rfis=()) -> dict:
         by_outcome: dict[str, int] = {}
         for d in discs:
             by_outcome[d.outcome] = by_outcome.get(d.outcome, 0) + 1
         summary = {"discrepancies": len(discs), "by_outcome": by_outcome, "comparisons": comparisons, "field_method": facts.field_method,
                    "cd_method": facts.cd_method, "warnings": len(facts.warnings)}
         if decision is not None:
-            summary |= {"redline_decision": decision.to_dict(), "redlines": decision.redline_count, "rfis": decision.rfi_count, "files": redline_files or {}}
+            summary |= {
+                "redline_decision": decision.to_dict(),
+                "redlines": decision.redline_count,
+                "rfis": decision.rfi_count,
+                "files": redline_files or {},
+                "redlines_snapshot": [
+                    {"REDLINE_ID": x.redline_id, "SITE_ID": facts.site_id, "DISC_ID": x.disc_id, "DOC_TYPE": x.doc_type,
+                     "DOC_REVISION": x.doc_revision, "SHEET": x.sheet, "MARKUP": x.markup,
+                     "CHANGE_FROM": x.change_from, "CHANGE_TO": x.change_to, "STATUS": x.status}
+                    for x in redlines
+                ],
+                "rfis_snapshot": [
+                    {"RFI_ID": x.rfi_id, "SITE_ID": facts.site_id, "TO_PARTY": x.to_party, "SUBJECT": x.subject,
+                     "QUESTION": x.question, "PROPOSED_ANSWER": x.proposed_answer, "DISC_IDS": x.disc_ids, "STATUS": "DRAFT"}
+                    for x in rfis
+                ],
+            }
         if design:
             summary["design"] = design
             if design.get("bom", {}).get("file"):
@@ -488,19 +505,21 @@ class PipelineService:
                                    "CREATED_AT": prev_rl.get(x.redline_id, {}).get("CREATED_AT") or ts, "UPDATED_AT": ts, "UPDATED_BY": user} for x in redlines])
         for x in redlines:
             x.status = _active_rl_status(x.redline_id)
-        for gone in set(prev_rl) - {x.redline_id for x in redlines}:      # a finding that no longer exists in drawing
+        for gone in set(prev_rl) - {x.redline_id for x in redlines}:      # a finding that no longer exists in the current run -> mark completed/resolved
             pr = prev_rl.get(gone, {})
-            if pr.get("STATUS") in ("CLOSED", "REMOVED"):
-                r.delete_where("CORE.REDLINE", {"REDLINE_ID": gone})
-            else:
-                # Retain redline as INCORPORATED with revised revision until explicitly removed by scoper
-                r.update("CORE.REDLINE", {"STATUS": "INCORPORATED", "DOC_REVISION": f.cd_revision or "REV 2",
-                                          "UPDATED_AT": ts, "UPDATED_BY": "system"}, {"REDLINE_ID": gone})
+            if pr.get("STATUS") not in ("INCORPORATED", "COMPLETED", "CLOSED", "REMOVED"):
+                r.update("CORE.REDLINE", {"STATUS": "INCORPORATED", "DOC_REVISION": f.cd_revision or pr.get("DOC_REVISION") or "REV 2",
+                                          "UPDATED_AT": ts, "UPDATED_BY": user or "system"}, {"REDLINE_ID": gone})
         r.delete_where("CORE.REDLINE_PROOF", {"SITE_ID": sid})                          # proof is chosen again from this run's footage
         r.insert("CORE.REDLINE_PROOF", [{"PROOF_ID": stable_id("PRF", x.redline_id, x.rank), "REDLINE_ID": x.redline_id, "SITE_ID": sid, "RANK": x.rank,
                                          "KIND": x.kind, "PATH": _rel(x.path, self.output_dir), "CAPTION": x.caption, "BASIS": x.basis, "SECTOR": x.sector,
                                          "TIME_S": x.time_s, "BEARING_DEG": x.bearing_deg, "OFF_DEG": x.off_deg, "CREATED_AT": ts} for x in proofs])
         prev_rfi = {x["RFI_ID"]: x for x in r.select("CORE.RFI", {"SITE_ID": sid})}
+        for gone in set(prev_rfi) - {x.rfi_id for x in rfis}:            # an RFI whose finding is resolved in the current run -> mark closed (keep manual RFIs with no DISC_IDS open)
+            pr = prev_rfi.get(gone, {})
+            if pr.get("STATUS") != "CLOSED" and pr.get("DISC_IDS"):
+                r.update("CORE.RFI", {"STATUS": "CLOSED", "ANSWER": pr.get("ANSWER") or "Resolved in latest pipeline run",
+                                      "UPDATED_AT": ts, "UPDATED_BY": user or "system"}, {"RFI_ID": gone})
         r.upsert("CORE.RFI", [{"RFI_ID": x.rfi_id, "SITE_ID": sid, "TO_PARTY": x.to_party, "SUBJECT": x.subject, "QUESTION": x.question,
                                "PROPOSED_ANSWER": x.proposed_answer,
                                "ANSWER": None if _active_rfi_status(x.rfi_id) == "DRAFT" else prev_rfi.get(x.rfi_id, {}).get("ANSWER"),

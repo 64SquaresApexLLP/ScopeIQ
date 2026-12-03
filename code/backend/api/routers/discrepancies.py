@@ -93,11 +93,16 @@ def _enrich_discrepancy(d: dict, redlines_by_disc: dict[str, list], user_role: s
 
 @router.get("")
 def list_discrepancies(site_id: str | None = None, status: str | None = None, outcome: str | None = None, severity: str | None = None,
-                       rule_id: str | None = None, assigned_to: str | None = None, user: dict = Depends(current_user)):
+                       rule_id: str | None = None, assigned_to: str | None = None, run_id: str | None = None, user: dict = Depends(current_user)):
     r = repo()
     where = {k.upper(): v for k, v in dict(site_id=site_id, status=status, outcome=outcome, severity=severity, rule_id=rule_id,
                                             assigned_to=assigned_to).items() if v}
     rows = r.select("CORE.DISCREPANCY", where or None, order_by="SITE_ID, SEVERITY, RULE_ID")
+    if run_id:
+        rows = [d for d in rows if run_id in (d.get("LAST_SEEN_RUN"), d.get("FIRST_SEEN_RUN"), d.get("RUN_ID"))]
+    else:
+        latest_by_site = {s["SITE_ID"]: s.get("LAST_RUN_ID") for s in r.select("CORE.SITE", {"SITE_ID": site_id} if site_id else None) if s.get("LAST_RUN_ID")}
+        rows = [d for d in rows if d.get("SITE_ID") not in latest_by_site or (d.get("LAST_SEEN_RUN") or d.get("RUN_ID")) == latest_by_site[d["SITE_ID"]]]
     allowed = _allowed_sites(user)
     wf = workflow()
 

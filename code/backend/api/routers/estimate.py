@@ -13,7 +13,7 @@ from scopeiq.services import bom_revisions
 router = APIRouter(tags=["estimate"])
 
 # the handshake and review events shown on the Handshake tab (never pipeline steps)
-HANDSHAKE_EVENTS = {"SUBMIT_TO_SP", "AGREE", "REQUEST_CHANGES", "APPROVE_FBA", "REJECT_FBA", "RETURN_TO_SCOPER", "TRIGGER_REWORK", "SUBMIT_REVIEW", "HOLD", "RELEASE", "SP_AGREE", "SP_REQUEST_CHANGES", "SUBMIT_FBA"}
+HANDSHAKE_EVENTS = {"SUBMIT_TO_SP", "SUBMIT_TO_ADMIN", "AGREE", "REQUEST_CHANGES", "APPROVE_FBA", "REJECT_FBA", "RETURN_TO_SCOPER", "TRIGGER_REWORK", "SUBMIT_REVIEW", "HOLD", "RELEASE", "SP_AGREE", "SP_REQUEST_CHANGES", "SUBMIT_FBA"}
 
 
 # who may change the lines of a BOM that is still with the scoping team, and in which states of the site
