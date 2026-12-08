@@ -282,3 +282,31 @@ def test_stage_2_stops_when_a_source_cannot_be_read(tmp_path, ref, source, label
     with pytest.raises(ExtractionError, match=label):
         build_site_facts(site, ref)
 
+
+def test_stage_2_reports_a_blocked_pointcloud_decoder(tmp_path, ref, monkeypatch):
+    import builtins
+
+    from scopeiq.common.errors import ExtractionError
+    from scopeiq.domain import ConfigItem
+    from scopeiq.engine.facts import build_site_facts
+    from scopeiq.extract import cd
+
+    site = tmp_path / "TXZZ9999"
+    for filename in ("cds/CD_REV1.pdf", "drone/survey.laz", "drone/video/orbit.mp4"):
+        path = site / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(filename.encode())
+    item = ConfigItem(site.name, "CD", "A", 1, "pipe", "PIPE", "Mount pipe", "Existing")
+    monkeypatch.setattr(cd, "extract_cd", lambda *args, **kwargs: cd.CdResult(items=[item]))
+
+    real_import = builtins.__import__
+
+    def import_module(name, *args, **kwargs):
+        if name == "laspy":
+            raise ImportError("DLL load failed while importing lazrs: An Application Control policy has blocked this file.")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_module)
+    with pytest.raises(ExtractionError, match=r"Point cloud survey\.laz unreadable: .*Application Control policy"):
+        build_site_facts(site, ref)
+

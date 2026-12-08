@@ -374,10 +374,13 @@ export default function SharePoint() {
       <Hero icon="upload-cloud" title="SharePoint documents" subtitle={sites.data?.location ?? 'Connecting...'} />
       {sites.error ? <ErrorView error={sites.error} onRetry={sites.reload} /> : null}
 
-      <Step n={1} title="Choose a site" hint="Files are saved only in the folder of the site you pick.">
-        {sites.data && sites.data.sites.length === 0 ? (
-          <Muted>No sites yet. An administrator needs to create one first.</Muted>
-        ) : (
+      {sites.data && sites.data.sites.length === 0 ? (
+        <Card style={{ padding: space(5), gap: space(2) }}>
+          <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>No site created yet</Text>
+          <Muted>An administrator needs to create one first.</Muted>
+        </Card>
+      ) : (
+        <Step n={1} title="Choose a site">
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space(3) }}>
             {sites.data?.sites.map((x) => {
               const on = x.site_id === siteId;
@@ -394,8 +397,8 @@ export default function SharePoint() {
               );
             })}
           </View>
-        )}
-      </Step>
+        </Step>
+      )}
 
       {!siteId ? (
         sites.data && sites.data.sites.length > 0 ? (

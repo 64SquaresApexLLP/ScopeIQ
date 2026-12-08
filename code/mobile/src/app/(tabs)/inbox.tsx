@@ -8,7 +8,7 @@ import { api } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { label, when } from '../../lib/format';
 import { Row as R } from '../../lib/types';
-import { useApi } from '../../lib/useApi';
+import { mutateApi, useApi } from '../../lib/useApi';
 
 function kindOf(n: R): { text: string; color: string; icon: IconName } {
   if (n.ENTITY_TYPE === 'PIPELINE_RUN') {
@@ -28,9 +28,17 @@ export default function Inbox() {
   const limited = user?.role === 'CX_SP' || user?.role === 'AE_ENGINEER';      // these roles see their site page only, never the scoping screens
   const inbox = useApi<R[]>(`/workflow/inbox?unread_only=${unread === 'unread'}`);
   const open = async (n: R) => {
-    if (!n.READ_AT) await api.post(`/workflow/inbox/${n.NOTIFICATION_ID}/read`).catch(() => undefined);
+    if (!n.READ_AT) {
+      await api.post(`/workflow/inbox/${n.NOTIFICATION_ID}/read`).catch(() => undefined);
+      mutateApi('/workflow/inbox');
+    }
     const rfiOrRedline = n.ENTITY_TYPE === 'RFI' || n.ENTITY_TYPE === 'REDLINE';
     const section = n.ENTITY_TYPE === 'RFI' ? 'RFIS' : 'REDLINES';
+    if (n.ENTITY_TYPE === 'SCHEDULING') {
+      router.push('/(tabs)/scheduling');
+      void inbox.reload();
+      return;
+    }
     if (limited) {
       if (n.ENTITY_TYPE === 'RFI' && user?.role === 'CX_SP') {
         router.push({ pathname: '/rfis', params: { section: 'RFIS', ...(n.ENTITY_ID ? { itemId: n.ENTITY_ID } : {}) } });
@@ -70,6 +78,7 @@ export default function Inbox() {
   };
   const markAll = async () => {
     await Promise.all((inbox.data ?? []).filter((n) => !n.READ_AT).map((n) => api.post(`/workflow/inbox/${n.NOTIFICATION_ID}/read`)));
+    mutateApi('/workflow/inbox');
     void inbox.reload();
   };
   const list = inbox.data ?? [];

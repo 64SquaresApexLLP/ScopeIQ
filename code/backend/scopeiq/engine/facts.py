@@ -105,7 +105,7 @@ def build_site_facts(site_dir: Path, ref: ReferenceData, *, sitetracker: SiteTra
                 facts.site["cd_scope_lines"] = r.scope_lines
                 facts.site["cd_jumpers"] = r.jumpers
             if not (r and r.items):                       # the CD is one of the two sources every comparison needs
-                raise ExtractionError(f"The CD drawing for {site_id} could not be read: {_why(facts, 'cd', r)}. Nothing was compared.",
+                raise ExtractionError(f"The CD drawing for {site_id} could not be read: {_why(facts, r, 'cd')}. Nothing was compared.",
                                       details={"site_id": site_id, "source": "CD"})
 
         # MA / SA
@@ -152,8 +152,9 @@ def build_site_facts(site_dir: Path, ref: ReferenceData, *, sitetracker: SiteTra
                 if trunk:
                     facts.trunks["FIELD"] = trunk
         if (vend or cloud) and not facts.field_items:     # the drone survey is the other source every comparison needs
-            raise ExtractionError(f"The drone survey data for {site_id} could not be read: {_why(facts, 'drone_vendor', None) or _why(facts, 'pointcloud', None)}. "
-                                  "Nothing was compared.", details={"site_id": site_id, "source": "DRONE"})
+            reason = _why(facts, None, "field_model", "pointcloud", "drone_vendor")
+            raise ExtractionError(f"The drone survey data for {site_id} could not be read: {reason}. Nothing was compared.",
+                                  details={"site_id": site_id, "source": "DRONE"})
         vid = next((x for x in facts.documents if x.doc_type == "DRONE_VIDEO" and x.status == "CURRENT"), None)
         if vid and evidence_dir:
             meta = next((x for x in facts.documents if x.doc_type == "DRONE_META" and x.status == "CURRENT"), None)
@@ -161,7 +162,7 @@ def build_site_facts(site_dir: Path, ref: ReferenceData, *, sitetracker: SiteTra
             facts.frames = _guard(facts, "video", video.sample_frames, path(vid), Path(evidence_dir) / site_id, site_id=site_id,
                                   n_frames=st.get("engine.video_frames_per_site", 48), sector_azimuths=design_az, orbit=orbit) or []
             if not facts.frames and _required(st, "DRONE_VIDEO"):
-                raise ExtractionError(f"The drone orbit video for {site_id} could not be read: {_why(facts, 'video', None)}. Upload a playable orbit video and run again.",
+                raise ExtractionError(f"The drone orbit video for {site_id} could not be read: {_why(facts, None, 'video')}. Upload a playable orbit video and run again.",
                                       details={"site_id": site_id, "source": "DRONE_VIDEO"})
     log.info("site facts built: rfds=%s cd=%s(%s) field=%s(%d items) ma=%s sa=%s rev0=%d lines, %d warnings", facts.rfds_revision,
              facts.cd_revision, facts.cd_method, facts.field_method, len(facts.field_items), facts.ma.result if facts.ma else None,
@@ -199,11 +200,17 @@ def _require_documents(facts: SiteFacts, st) -> None:
         raise MissingDataError(msg, details={"site_id": facts.site_id, "missing": missing})
 
 
-def _why(facts: SiteFacts, step: str, result) -> str:
-    """The reason an extractor gave nothing: its own warnings, else the last warning recorded for that step."""
-    own = [str(w) for w in (getattr(result, "warnings", None) or [])]
-    rec = [w.split(":", 1)[1].strip() for w in facts.warnings if w.lower().startswith(step + ":")]
-    return (own or rec or ["no usable content was found in the file"])[-1].rstrip(".")
+def _why(facts: SiteFacts, result, *steps: str) -> str:
+    """Use the result's warning or check the supplied steps in priority order."""
+    own = getattr(result, "warnings", None)
+    if own:
+        return str(own[-1]).rstrip(".")
+    for step in steps:
+        prefix = f"{step}:"
+        for warning in reversed(facts.warnings):
+            if warning.lower().startswith(prefix):
+                return warning[len(prefix):].strip().rstrip(".")
+    return "no usable content was found in the file"
 
 
 def _orbit_plan(facts: SiteFacts, st, meta_path) -> tuple[float, bool]:

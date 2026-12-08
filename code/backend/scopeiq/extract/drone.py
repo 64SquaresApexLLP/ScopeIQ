@@ -141,9 +141,9 @@ def read_pointcloud(path: Path, *, rooftop: bool, max_width_m: dict[str, float] 
     """max_width_m: widest single device per class {"Antenna": m, "Remote radio": m} (from the catalog);
     wider clusters are split."""
     max_width_m = {"Antenna": 0.5, "Remote radio": 0.34, **(max_width_m or {})}
-    import laspy
-
     try:
+        import laspy
+
         las = laspy.read(str(path))
     except Exception as exc:  # noqa: BLE001
         raise ExtractionError(f"Point cloud {Path(path).name} unreadable: {exc}", cause=exc) from exc

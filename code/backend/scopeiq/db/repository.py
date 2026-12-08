@@ -56,6 +56,21 @@ class Repository:
     def insert(self, fqn: str, rows: list[dict]) -> int: raise NotImplementedError
     def upsert(self, fqn: str, rows: list[dict], keys: list[str] | None = None) -> int: raise NotImplementedError
 
+    def _dedup_notifications(self, rows: list[dict]) -> list[dict]:
+        if not rows:
+            return rows
+        existing = {
+            (x.get("ROLE_CODE"), x.get("USER_ID"), x.get("SITE_ID"), x.get("ENTITY_TYPE"), x.get("ENTITY_ID"), x.get("MESSAGE"))
+            for x in self.select("WF.NOTIFICATION")
+        }
+        out: list[dict] = []
+        for r in rows:
+            k = (r.get("ROLE_CODE"), r.get("USER_ID"), r.get("SITE_ID"), r.get("ENTITY_TYPE"), r.get("ENTITY_ID"), r.get("MESSAGE"))
+            if k not in existing:
+                existing.add(k)
+                out.append(r)
+        return out
+
     # -- generic helpers -------------------------------------------------------------------------
     def select(self, fqn: str, where: dict | None = None, *, order_by: str | None = None, limit: int | None = None) -> list[dict]:
         t = get_table(fqn)
@@ -267,6 +282,10 @@ class SqliteRepository(Repository):
         return len(rows)
 
     def insert(self, fqn: str, rows: list[dict]) -> int:
+        if fqn == "WF.NOTIFICATION":
+            rows = self._dedup_notifications(rows)
+            if not rows:
+                return 0
         return self._write(fqn, rows, "INSERT")
 
     def upsert(self, fqn: str, rows: list[dict], keys: list[str] | None = None) -> int:
@@ -351,6 +370,10 @@ class SnowflakeRepository(Repository):
 
     def insert(self, fqn: str, rows: list[dict]) -> int:
         """Multi-row INSERT ... SELECT FROM VALUES so JSON columns can go through PARSE_JSON."""
+        if fqn == "WF.NOTIFICATION":
+            rows = self._dedup_notifications(rows)
+            if not rows:
+                return 0
         t = get_table(fqn)
         for i in range(0, len(rows), self.CHUNK):
             chunk = rows[i:i + self.CHUNK]

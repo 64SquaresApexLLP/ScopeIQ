@@ -22,6 +22,8 @@ export default function Discrepancy() {
   const { can } = useAuth();
   const [text, setText] = useState('');
   const [err, setErr] = useState<ApiError | null>(null);
+  const [openingRfi, setOpeningRfi] = useState(false);
+  const [rfiMessage, setRfiMessage] = useState('');
 
   const post = async (path: string, body: unknown) => {
     setErr(null);
@@ -61,6 +63,26 @@ export default function Discrepancy() {
   const isAeRevised = !isRedlineRemoved && (x.AE_STATUS === 'IMPROVED_REV_RECEIVED' || x.REASON_CODE === 'RC-AE-REVISED' || x.REDLINE_PENDING_REMOVAL);
   const isSentToAe = !isRedlineRemoved && !isAeRevised && (x.AE_STATUS === 'SENT_TO_AE' || x.STATUS === 'REDLINED');
   const revLabel = x.AE_REVISION_LABEL || 'REV 2';
+
+  const openLinkedRfi = async () => {
+    setOpeningRfi(true);
+    setErr(null);
+    setRfiMessage('');
+    try {
+      const rfis = await api.get<R[]>(`/rfis?site_id=${encodeURIComponent(x.SITE_ID)}`);
+      const linked = rfis.filter((rfi) => Array.isArray(rfi.DISC_IDS) && rfi.DISC_IDS.includes(x.DISC_ID));
+      const rfi = linked.find((row) => row.STATUS === 'DRAFT') ?? linked[0];
+      if (!rfi) {
+        setRfiMessage('No RFI is linked to this discrepancy.');
+        return;
+      }
+      router.push({ pathname: '/site/[id]', params: { id: x.SITE_ID, tab: 'redlines', section: 'RFIS', itemId: rfi.RFI_ID } });
+    } catch (e) {
+      setErr(e as ApiError);
+    } finally {
+      setOpeningRfi(false);
+    }
+  };
 
   const crumbs = [
     { label: 'Sites', href: '/(tabs)/sites' },
@@ -211,12 +233,23 @@ export default function Discrepancy() {
             <View style={{ flex: 1, minWidth: wide ? 320 : undefined, width: '100%' }}>
               <Section title="Actions">
                 <Card>
-                  <WorkflowActions actions={x.ACTIONS} endpoint={`/discrepancies/${id}/transition`} entity="DISCREPANCY" onDone={d.reload} />
+                  <WorkflowActions actions={x.ACTIONS} endpoint={`/discrepancies/${id}/transition`} entity="DISCREPANCY"
+                    onDone={(action) => {
+                      void d.reload();
+                      if (action === 'RAISE_RFI') void openLinkedRfi();
+                    }} />
+                  {x.STATUS === 'RFI_RAISED' && can('SCOPER', 'REVIEWER', 'ADMIN') ? (
+                    <View style={{ marginTop: space(2) }}>
+                      <Button small kind="secondary" iconRight="arrow-right" title={openingRfi ? 'Opening RFI…' : 'Open linked RFI'}
+                        disabled={openingRfi} onPress={openLinkedRfi} />
+                    </View>
+                  ) : null}
                   {!isSentToAe && !isAeRevised && x.STATUS !== 'CLOSED' && can('SCOPER', 'REVIEWER', 'ADMIN') ? (
                     <View style={{ marginTop: space(2) }}>
                       <Button small title="Send to A&E for drawing revision" onPress={() => post(`/discrepancies/${id}/send-to-ae`, {})} />
                     </View>
                   ) : null}
+                  {rfiMessage ? <Muted style={{ marginTop: space(2) }}>{rfiMessage}</Muted> : null}
                   {err ? <View style={{ marginTop: space(2) }}><ErrorView error={err} /></View> : null}
                 </Card>
               </Section>

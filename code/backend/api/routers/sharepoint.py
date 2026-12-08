@@ -243,10 +243,10 @@ class SiteIn(BaseModel):
     city: str = Field(min_length=1, max_length=80)
     state: str = Field(min_length=1, max_length=120, description="Exact state or province name")
     stream: Literal["BOM", "DESIGN", "DEPLOYMENT"] = "BOM"
-    structure_type: Literal["Monopole", "Self-support tower", "Guyed tower", "Rooftop"] = "Monopole"
-    height_ft: float | None = Field(default=None, ge=0, le=2000)
-    latitude: float | None = Field(default=None, ge=-90, le=90)
-    longitude: float | None = Field(default=None, ge=-180, le=180)
+    structure_type: Literal["Monopole", "Self-support tower", "Guyed tower", "Rooftop"]
+    height_ft: float = Field(..., gt=0, le=2000)
+    latitude: float = Field(..., ge=-90, le=90)
+    longitude: float = Field(..., ge=-180, le=180)
     address: str = ""
     market: str = ""
     zip: str = ""
@@ -314,6 +314,16 @@ def create_site(body: SiteIn, user: dict = Depends(require("ADMIN"))):
     st = body.state.strip()
     if not st:
         raise ValidationError("State is required.")
+    if not body.site_name.strip() or len(body.site_name.strip()) < 2:
+        raise ValidationError("Site name is required (min 2 characters).")
+    if not body.city.strip():
+        raise ValidationError("City is required.")
+    if body.latitude is None or body.longitude is None:
+        raise ValidationError("Latitude and longitude are required.")
+    if not body.structure_type:
+        raise ValidationError("Structure type is required.")
+    if body.height_ft is None or body.height_ft <= 0:
+        raise ValidationError("Height (ft) is required and must be greater than 0.")
     raw_sid = (body.site_id or "").strip()
     if not raw_sid or raw_sid.upper() == "AUTO":
         next_info = get_next_site_id(state=st, city=body.city)

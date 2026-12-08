@@ -13,7 +13,7 @@ router = APIRouter(prefix="/workflow", tags=["workflow"])
 
 # Site actions after which the BOM revision moves with the site. The revision is locked while the provider reviews it, so what the provider agrees to
 # is what is approved; a change request or a rework ends in the next revision (the pipeline creates it on the next run).
-HANDSHAKE_ACTIONS = ("SUBMIT_REVIEW", "SUBMIT_TO_ADMIN", "RETURN_TO_SCOPER", "SUBMIT_TO_SP", "AGREE", "REQUEST_CHANGES", "APPROVE_FBA")
+HANDSHAKE_ACTIONS = ("SUBMIT_REVIEW", "APPROVE_RF", "RETURN_TO_SCOPER", "SUBMIT_TO_SP", "AGREE", "REQUEST_CHANGES", "APPROVE_FBA")
 # older sites only: a revision made before revisions followed the site is moved straight to the state these lead to
 LEGACY_CATCH_UP = ("AGREE", "APPROVE_FBA")
 

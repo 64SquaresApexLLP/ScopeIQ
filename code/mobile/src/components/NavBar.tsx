@@ -27,6 +27,7 @@ function useNavItems(): NavItem[] {
   }
   if (user?.role === 'CX_SP') {
     items.push({ name: 'index', href: '/(tabs)', icon: 'map-pin', label: 'Sites' });
+    items.push({ name: 'scheduling', href: '/(tabs)/scheduling', icon: 'calendar', label: 'Timeline' });
     items.push({ name: 'inbox', href: '/(tabs)/inbox', icon: 'inbox', label: 'Inbox' });
     return items;
   }
@@ -38,7 +39,8 @@ function useNavItems(): NavItem[] {
   if (isAe) items.push({ name: 'sites', href: '/(tabs)/sites', icon: 'map-pin', label: 'Sites' });
   if (isAdmin || isAe) items.push({ name: 'rfis', href: '/(tabs)/rfis', icon: 'edit-3', label: 'Redlines & RFIs' });
   else items.push({ name: 'rfis', href: '/(tabs)/rfis', icon: 'help-circle', label: 'RFI' });
-  if (!isAe) items.push({ name: 'inbox', href: '/(tabs)/inbox', icon: 'inbox', label: 'Inbox' });
+  if (isAdmin || user?.role === 'SCOPER') items.push({ name: 'scheduling', href: '/(tabs)/scheduling', icon: 'calendar', label: 'Timeline' });
+  items.push({ name: 'inbox', href: '/(tabs)/inbox', icon: 'inbox', label: 'Inbox' });
   if (isAdmin || isAe) items.push({ name: 'sharepoint', href: '/(tabs)/sharepoint', icon: 'upload-cloud', label: 'SharePoint' });
   if (isAdmin) items.push({ name: 'admin', href: '/(tabs)/admin', icon: 'settings', label: 'Admin' });
   return items;
@@ -113,9 +115,8 @@ function SidebarFooter({ compact }: { compact?: boolean }) {
 
 function Bell() {
   const { user } = useAuth();
-  const canInbox = user?.role !== 'AE_ENGINEER';
-  const inbox = useApi<any[]>(canInbox ? '/workflow/inbox?limit=99' : null);
-  if (!canInbox) return null;
+  const inbox = useApi<any[]>(user ? '/workflow/inbox?limit=99' : null);
+  if (!user) return null;
   const n = inbox.data?.length ?? 0;
   return (
     <Pressable onPress={() => router.replace('/(tabs)/inbox')} accessibilityRole="button" accessibilityLabel={`Notifications, ${n} unread`}

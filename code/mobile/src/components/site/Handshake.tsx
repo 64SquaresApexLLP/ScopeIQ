@@ -20,18 +20,19 @@ type Tab = 'bom' | 'scope' | 'drawings' | 'history';
 // where the package is, left to right
 const STAGES: { label: string; states: string[] }[] = [
   { label: 'Scoping', states: ['ASSIGNED', 'DOCS_INGESTED', 'EXTRACTED', 'IN_RECONCILIATION', 'IN_SCOPING', 'REWORK'] },
-  { label: 'Review', states: ['IN_REVIEW'] },
+  { label: 'Review', states: ['IN_REVIEW', 'RF_REVIEW'] },
   { label: 'Service provider', states: ['SP_HANDSHAKE'] },
   { label: 'Final approval', states: ['SUBMITTED_FBA'] },
   { label: 'Approved', states: ['FBA_APPROVED'] },
 ];
 const STATE_TITLE: Record<string, string> = {
-  IN_SCOPING: 'With the scoping team', REWORK: 'Reopened for changes', IN_REVIEW: 'In review', SP_HANDSHAKE: 'With the service provider',
+  IN_SCOPING: 'With the scoping team', REWORK: 'Reopened for changes', IN_REVIEW: 'In review', RF_REVIEW: 'In review', SP_HANDSHAKE: 'With the service provider',
   SUBMITTED_FBA: 'Waiting for final approval', FBA_APPROVED: 'Approved and locked', ON_HOLD: 'On hold',
 };
 // what each step is called on its button, and what it does (shown before it is taken)
 const STEP_COPY: Record<string, { label: string; what: (provider: string, rev: string) => string; kind?: 'primary' | 'secondary' | 'danger'; icon?: any }> = {
   SUBMIT_REVIEW: { label: 'Send to Admin', icon: 'send', what: (_p, rev) => `Admin will review the scope of work and ${rev} of the BOM.` },
+  APPROVE_RF: { label: 'Approve & send to Admin', icon: 'check-circle', what: (_p, rev) => `Marks RF Engineer review complete and sends ${rev} to Admin for final approval and lock.` },
   RETURN_TO_SCOPER: { label: 'Send back to the scoper', kind: 'secondary', icon: 'corner-up-left', what: () => 'The scoper gets the package back to correct it.' },
   SUBMIT_TO_SP: { label: 'Send to the service provider', icon: 'send', what: (p, rev) => `${p || 'The service provider'} will see the final drawings, the scope of work and ${rev} of the BOM. ${rev} is locked from now on: it cannot be changed, only replaced by a new revision.` },
   APPROVE_FBA: { label: 'Give final approval', icon: 'check-circle', what: (_p, rev) => `${rev} of the scope of work and BOM becomes final and is locked. It cannot be edited afterwards.` },
@@ -45,8 +46,8 @@ const STEP_COPY: Record<string, { label: string; what: (provider: string, rev: s
 };
 const HIDDEN_STEPS = ['INGEST', 'EXTRACT', 'RECONCILE', 'AGREE', 'REQUEST_CHANGES'];   // the pipeline takes the first three; the service provider answers for itself
 const HISTORY_COPY: Record<string, string> = {
-  SUBMIT_REVIEW: 'Sent to Admin for review', RETURN_TO_SCOPER: 'Sent back to the scoper', SUBMIT_TO_SP: 'Sent to the service provider', AGREE: 'Service provider agreed',
-  REQUEST_CHANGES: 'Service provider asked for changes', SP_REQUEST_CHANGES: 'Service provider asked for changes', APPROVE_FBA: 'Final approval given',
+  SUBMIT_REVIEW: 'Sent to Admin for review', RETURN_TO_SCOPER: 'Sent back to the scoper', SUBMIT_TO_SP: 'Sent to the service provider', AGREE: 'Service provider sent to RF Engineer',
+  APPROVE_RF: 'RF Engineer approved and sent to Admin', REQUEST_CHANGES: 'Service provider asked for changes', SP_REQUEST_CHANGES: 'Service provider asked for changes', APPROVE_FBA: 'Final approval given',
   REJECT_FBA: 'Final approval refused and sent back', TRIGGER_REWORK: 'Reopened for changes', HOLD: 'Put on hold', RELEASE: 'Released from hold',
 };
 const REV_STATUS: Record<string, { text: string; color: string }> = {
@@ -89,6 +90,7 @@ export function Handshake({ siteId }: { siteId: string }) {
   const revLabel = shown?.label ?? data.current_bom_rev ?? 'REV 1';
   const providerName = clean(data.cx_sp);
   const steps = (data.workflow_actions ?? []).filter((a) => !HIDDEN_STEPS.includes(a.action) && (a.action !== 'GENERATE' || state === 'REWORK'));
+  const needsProvider = !providerName && steps.some((a) => a.action === 'SUBMIT_TO_SP');
   const mine = !!data.can_start_next_rev || steps.some((a) => !STEP_COPY[a.action]?.kind);       // a step that moves the package on is waiting for this user
   const stageIdx = STAGES.findIndex((g) => g.states.includes(state));
   const latest = revs[0];
@@ -109,8 +111,8 @@ export function Handshake({ siteId }: { siteId: string }) {
             <Text style={{ fontSize: 17, fontWeight: '700', color: colors.text }}>Scope of work and BOM</Text>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: space(2), flexWrap: 'wrap' }}>
               <Text style={{ fontSize: 13.5, color: colors.muted }}>
-                Service provider: <Text style={{ fontWeight: '700', color: user?.role === 'SCOPER' || providerName ? colors.text : colors.warn }}>
-                  {user?.role === 'SCOPER' ? 'Admin' : providerName || 'Not chosen yet'}
+                Service provider: <Text style={{ fontWeight: '700', color: user?.role === 'SCOPER' || user?.role === 'RF_ENGINEER' || user?.role === 'CX_SP' || providerName ? colors.text : colors.warn }}>
+                  {user?.role === 'SCOPER' || user?.role === 'RF_ENGINEER' ? 'Admin' : user?.role === 'CX_SP' ? 'RF Engineer' : providerName || 'Not chosen yet'}
                 </Text>
               </Text>
               {canAssign && !data.package_out ? (
@@ -123,7 +125,7 @@ export function Handshake({ siteId }: { siteId: string }) {
             {data.is_fba_locked ? <Badge text="Approved and locked" color={colors.ok} /> : null}
           </Row>
         </View>
-        <Stages index={stageIdx} hold={state === 'ON_HOLD'} inReview={state === 'IN_REVIEW'} />
+        <Stages index={stageIdx} hold={state === 'ON_HOLD'} inReview={state === 'IN_REVIEW' || state === 'RF_REVIEW'} />
       </Card>
 
       {/* what happens now */}
@@ -153,6 +155,9 @@ export function Handshake({ siteId }: { siteId: string }) {
           <Banner kind="warn" title="No BOM yet">The BOM appears here once the site has been scoped.</Banner>
         ) : steps.length ? (
           <Row style={{ gap: space(2) }}>
+            {needsProvider && canAssign && !data.package_out ? (
+              <Button kind="secondary" icon="edit-2" title="Choose service provider" onPress={() => setProvider(true)} />
+            ) : null}
             {steps.map((a) => {
               const c = STEP_COPY[a.action];
               const blocked = a.action === 'SUBMIT_TO_SP' && !providerName;
@@ -162,8 +167,8 @@ export function Handshake({ siteId }: { siteId: string }) {
             })}
           </Row>
         ) : null}
-        {steps.some((a) => a.action === 'SUBMIT_TO_SP') && !providerName ? (
-          <Muted>Choose the service provider above before sending the BOM.</Muted>
+        {needsProvider ? (
+          <Muted>A service provider must be assigned before sending the BOM.</Muted>
         ) : null}
       </Card>
 

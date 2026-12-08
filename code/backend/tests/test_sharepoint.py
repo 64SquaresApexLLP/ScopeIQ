@@ -75,7 +75,7 @@ def login(client, user_id):
     return {"Authorization": f"Bearer {r.json()['token']}"}
 
 
-SITE = {"site_id": "TXZZ0001", "site_name": "Test Hill", "city": "Dallas", "state": "TX", "stream": "BOM", "structure_type": "Monopole", "height_ft": 120}
+SITE = {"site_id": "TXZZ0001", "site_name": "Test Hill", "city": "Dallas", "state": "TX", "stream": "BOM", "structure_type": "Monopole", "height_ft": 120, "latitude": 32.8341, "longitude": -96.7512}
 
 
 def test_scopers_cannot_access_sharepoint(client):
@@ -257,6 +257,9 @@ def test_site_prefix_and_auto_id_generation(client, env):
         "state": "Himachal Pradesh",
         "stream": "BOM",
         "structure_type": "Monopole",
+        "height_ft": 120,
+        "latitude": 31.4685,
+        "longitude": 76.2708,
     }, headers=h)
     assert create_res.status_code == 200, create_res.text
     created_id = create_res.json()["site"]["SITE_ID"]

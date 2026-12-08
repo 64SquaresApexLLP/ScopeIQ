@@ -128,7 +128,14 @@ def my_notifications(user: dict, unread_only: bool = False) -> list[dict]:
     if scope:
         own = {s["SITE_ID"] for s in repo().select("CORE.SITE", scope)}
         rows = [n for n in rows if n.get("SITE_ID") in own]
-    return rows
+    seen: set[tuple] = set()
+    deduped: list[dict] = []
+    for n in rows:
+        k = (n.get("SITE_ID"), n.get("ENTITY_TYPE"), n.get("ENTITY_ID"), n.get("MESSAGE"))
+        if k not in seen:
+            seen.add(k)
+            deduped.append(n)
+    return deduped
 
 
 def provider_companies() -> list[str]:

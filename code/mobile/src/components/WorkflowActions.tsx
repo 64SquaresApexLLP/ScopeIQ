@@ -44,7 +44,7 @@ interface Props {
   actions: (WorkflowAction | string)[];
   endpoint: string;                // POST target, receives {action, reason_code, comment}
   entity: string;                  // reason-code filter (DISCREPANCY, BOM_LINE ...)
-  onDone: () => void;
+  onDone: (action: string) => void;
   details?: WorkflowAction[];      // full action definitions when `actions` are names only
 }
 
@@ -91,7 +91,7 @@ export function WorkflowActions({ actions, endpoint, entity, onDone, details }: 
       setPending(null);
       setReason(null);
       setComment('');
-      onDone();
+      onDone(a.action);
     } catch (e) {
       const err = e as ApiError;
       // the server is the authority on what a transition needs; ask for it and retry

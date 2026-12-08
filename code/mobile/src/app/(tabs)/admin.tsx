@@ -12,7 +12,6 @@ import { Row as R } from '../../lib/types';
 import { mutateApi, useApi } from '../../lib/useApi';
 
 const log = getLogger('admin');
-const STREAMS = ['BOM', 'DESIGN', 'DEPLOYMENT'] as const;
 const STRUCTS = ['Monopole', 'Self-support tower', 'Guyed tower', 'Rooftop'] as const;
 const PH = '#A9B3C2';
 
@@ -130,7 +129,16 @@ function Field({ label, hint, error, badge, children, flex = 1 }: { label: strin
   return (
     <View style={{ flex, minWidth: 120 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-        <Text style={{ fontSize: 12.5, fontWeight: '700', color: colors.text }}>{label}</Text>
+        <Text style={{ fontSize: 12.5, fontWeight: '700', color: colors.text }}>
+          {label.endsWith(' *') ? (
+            <>
+              {label.slice(0, -2)}
+              <Text style={{ color: colors.danger }}> *</Text>
+            </>
+          ) : (
+            label
+          )}
+        </Text>
         {badge ? <Badge text={badge} color={colors.accent} /> : null}
       </View>
       {children}
@@ -153,8 +161,7 @@ export default function Admin() {
   const [state, setState] = useState('');
   const [more, setMore] = useState(false);
   const [height, setHeight] = useState('');
-  const [stream, setStream] = useState<(typeof STREAMS)[number]>('BOM');
-  const [struct, setStruct] = useState<(typeof STRUCTS)[number]>('Monopole');
+  const [struct, setStruct] = useState<string>('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const [created, setCreated] = useState<{ id: string; path: string; lat?: number | null; lon?: number | null } | null>(null);
@@ -220,8 +227,10 @@ export default function Admin() {
   const latN = parseFloat(lat.trim());
   const lonN = parseFloat(lon.trim());
   const hasCoordinates = lat.trim() !== '' && lon.trim() !== '';
-  const coordsValid = !hasCoordinates || (!isNaN(latN) && !isNaN(lonN) && latN >= -90 && latN <= 90 && lonN >= -180 && lonN <= 180);
-  const valid = idOk && name.trim().length >= 2 && city.trim().length >= 1 && stateOk && coordsValid;
+  const coordsValid = hasCoordinates && !isNaN(latN) && !isNaN(lonN) && latN >= -90 && latN <= 90 && lonN >= -180 && lonN <= 180;
+  const heightN = parseFloat(height.trim());
+  const heightValid = height.trim() !== '' && !isNaN(heightN) && heightN > 0;
+  const valid = idOk && name.trim().length >= 2 && city.trim().length >= 1 && stateOk && coordsValid && !!struct && heightValid;
 
   // Debounced reverse geocoding when coordinates change
   useEffect(() => {
@@ -311,7 +320,6 @@ export default function Admin() {
         longitude: lon ? Number(lon) : null,
         city: city.trim(),
         state: state.trim(),
-        stream,
         structure_type: struct,
         height_ft: height ? Number(height) : null,
       });
@@ -329,6 +337,7 @@ export default function Admin() {
       setCity('');
       setState('');
       setHeight('');
+      setStruct('');
       setGeoFeedback(null);
       setIsAutoSuggested(false);
       setIsAutoSiteId(false);
@@ -383,7 +392,7 @@ export default function Admin() {
         <View style={{ gap: space(4) }}>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space(4) }}>
             <Field
-              label="Site ID"
+              label="Site ID *"
               badge={isAutoSiteId ? 'Auto-generated' : undefined}
               hint={
                 isAutoSiteId
@@ -434,7 +443,7 @@ export default function Admin() {
                 ) : null}
               </View>
             </Field>
-            <Field label="Site name" flex={2}>
+            <Field label="Site name *" flex={2}>
               <TextInput style={s.input} placeholder="Lakewood Heights" placeholderTextColor={PH} value={name} onChangeText={setName} />
             </Field>
           </View>
@@ -466,7 +475,7 @@ export default function Admin() {
             </View>
 
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space(3) }}>
-              <Field label="Latitude" hint="e.g. 32.8341" error={lat && (isNaN(latN) || latN < -90 || latN > 90) ? 'Must be between -90 and 90' : undefined}>
+              <Field label="Latitude *" hint="e.g. 32.8341" error={lat && (isNaN(latN) || latN < -90 || latN > 90) ? 'Must be between -90 and 90' : undefined}>
                 <TextInput
                   style={s.input}
                   placeholder="32.8341"
@@ -476,7 +485,7 @@ export default function Admin() {
                   keyboardType="numeric"
                 />
               </Field>
-              <Field label="Longitude" hint="e.g. -96.7512" error={lon && (isNaN(lonN) || lonN < -180 || lonN > 180) ? 'Must be between -180 and 180' : undefined}>
+              <Field label="Longitude *" hint="e.g. -96.7512" error={lon && (isNaN(lonN) || lonN < -180 || lonN > 180) ? 'Must be between -180 and 180' : undefined}>
                 <TextInput
                   style={s.input}
                   placeholder="-96.7512"
@@ -521,7 +530,7 @@ export default function Admin() {
           {/* City and State Inputs (Auto-suggested from Geolocation) */}
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space(4) }}>
             <Field
-              label="City"
+              label="City *"
               flex={3}
               badge={isAutoSuggested ? 'Suggested' : undefined}
               hint={isAutoSuggested ? 'Auto-suggested from coordinates (editable)' : 'City location'}
@@ -538,7 +547,7 @@ export default function Admin() {
               />
             </Field>
             <Field
-              label="State"
+              label="State *"
               flex={2}
               badge={isAutoSuggested ? 'Suggested' : undefined}
               hint={isAutoSuggested ? 'Auto-suggested from coordinates (editable)' : 'State or province'}
@@ -558,19 +567,13 @@ export default function Admin() {
             </Field>
           </View>
 
-          <Pressable onPress={() => setMore((v) => !v)} style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <Icon name={more ? 'chevron-up' : 'chevron-down'} size={16} color={colors.accent} />
-            <Text style={{ color: colors.accent, fontSize: 13, fontWeight: '600' }}>{more ? 'Hide extra details' : 'Extra details (stream, structure, height)'}</Text>
-          </Pressable>
-          {more ? (
-            <View style={{ gap: space(2), padding: space(4), borderRadius: 12, backgroundColor: '#F8FAFF', borderWidth: 1, borderColor: colors.border }}>
-              <Text style={{ fontSize: 12.5, fontWeight: '700', color: colors.text }}>Stream</Text>
-              <Chips value={stream} onChange={setStream} options={STREAMS.map((k) => ({ key: k, label: k }))} />
-              <Text style={{ fontSize: 12.5, fontWeight: '700', color: colors.text }}>Structure</Text>
-              <Chips value={struct} onChange={setStruct} options={STRUCTS.map((k) => ({ key: k, label: k }))} />
-              <View style={{ maxWidth: 200 }}><Field label="Height (ft)"><TextInput style={s.input} value={height} onChangeText={setHeight} keyboardType="numeric" /></Field></View>
-            </View>
-          ) : null}
+          <View style={{ gap: space(2), padding: space(4), borderRadius: 12, backgroundColor: '#F8FAFF', borderWidth: 1, borderColor: colors.border }}>
+            <Text style={{ fontSize: 12.5, fontWeight: '700', color: colors.text }}>
+              Structure<Text style={{ color: colors.danger }}> *</Text>
+            </Text>
+            <Chips value={struct} onChange={setStruct} options={STRUCTS.map((k) => ({ key: k, label: k }))} />
+            <View style={{ maxWidth: 200 }}><Field label="Height (ft) *"><TextInput style={s.input} value={height} onChangeText={setHeight} keyboardType="numeric" /></Field></View>
+          </View>
 
           <Button title={busy ? 'Creating...' : 'Create site'} disabled={!valid || busy} onPress={create} />
         </View>
