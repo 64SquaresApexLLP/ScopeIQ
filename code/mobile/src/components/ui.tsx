@@ -95,12 +95,13 @@ export function Hero({ title, subtitle, children }: { title: string; subtitle?: 
 }
 
 // ------------------------------------------------------------------ status
-export function Badge({ text, color, dot, style }: { text?: string | null; color?: string; dot?: boolean; style?: ViewStyle }) {
+export function Badge({ text, color, dot, icon, style }: { text?: string | null; color?: string; dot?: boolean; icon?: IconName; style?: ViewStyle }) {
   if (!text) return null;
   const t = tintFor(color ?? statusColor(text));
   return (
     <View style={[s.badge, { backgroundColor: t.bg, borderColor: t.line }, style]}>
-      {dot ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.fg }} /> : null}
+      {icon ? <Feather name={icon} size={12} color={t.fg} />
+        : dot ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.fg }} /> : null}
       <Text style={[s.badgeText, { color: t.fg }]} numberOfLines={1}>{humanize(text)}</Text>
     </View>
   );
