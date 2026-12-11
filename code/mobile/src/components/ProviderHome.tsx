@@ -40,7 +40,7 @@ export function ProviderSiteCard({ site, onPress, accessibilityLabel }: {
       <View style={siteStyles.icon}>
         <Icon name="map-pin" size={18} color={colors.accent} />
       </View>
-      <View style={{ flex: 1, minWidth: 140 }}>
+      <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 150, minWidth: 0 }}>
         <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: space(2), flexWrap: 'wrap' }}>
           <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text }}>{site.SITE_ID}</Text>
           {site.SITE_NAME ? <Text style={{ fontSize: 13.5, color: colors.muted }}>{site.SITE_NAME}</Text> : null}

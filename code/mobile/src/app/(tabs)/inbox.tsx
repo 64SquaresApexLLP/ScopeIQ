@@ -6,9 +6,12 @@ import { colors, space } from '../../components/theme';
 import { Badge, Button, Card, Chips, Dialog, EmptyState, ErrorView, IconName, ListItem, Loading, Muted, PageHeader, s } from '../../components/ui';
 import { api, ApiError } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import { label, when } from '../../lib/format';
+import { formatDatesInText, label, when } from '../../lib/format';
 import { Row as R } from '../../lib/types';
 import { mutateApi, useApi } from '../../lib/useApi';
+
+const isCertificateNotice = (n: R) => n.ENTITY_TYPE === 'SCHEDULING'
+  && /^(VERIFY_CREW|QUALIFICATIONS|CERTIFICATES_SENT|CERTIFICATE_CHANGES|CERTIFICATE_REPLY):/.test(n.ENTITY_ID ?? '');
 
 function kindOf(n: R): { text: string; color: string; icon: IconName } {
   if (n.ENTITY_TYPE === 'PIPELINE_RUN') {
@@ -20,8 +23,18 @@ function kindOf(n: R): { text: string; color: string; icon: IconName } {
   if (n.ENTITY_TYPE === 'DISCREPANCY') return { text: 'Finding', color: colors.danger, icon: 'alert-triangle' };
   if (n.ENTITY_TYPE === 'BOM_REVISION') return { text: 'BOM revision', color: colors.ok, icon: 'list' };
   if (n.ENTITY_TYPE === 'SCHEDULING_INFORMATION') return { text: 'Information request', color: colors.info, icon: 'message-square' };
+  if (n.ENTITY_TYPE === 'SCHEDULING_CONVERSATION') return { text: 'Timeline message', color: colors.info, icon: 'message-square' };
   if (n.ENTITY_TYPE === 'SCHEDULING' && n.ENTITY_ID?.startsWith('HANDOFF:')) {
-    return { text: 'CX SP submission', color: colors.info, icon: 'calendar' };
+    return { text: 'Crew and budget finalized', color: colors.info, icon: 'calendar' };
+  }
+  if (isCertificateNotice(n)) {
+    const event = n.ENTITY_ID.split(':')[0];
+    const title = {
+      CERTIFICATES_SENT: 'Crew certificates received',
+      CERTIFICATE_CHANGES: 'Certificate changes requested',
+      CERTIFICATE_REPLY: 'Replacement proposal received',
+    } as Record<string, string>;
+    return { text: title[event] ?? 'Crew qualifications', color: colors.info, icon: 'check-square' };
   }
   return { text: label(n.ENTITY_TYPE ?? 'Notice'), color: colors.neutral, icon: 'bell' };
 }
@@ -92,8 +105,12 @@ export default function Inbox() {
       void inbox.reload();
       return;
     }
-    if (n.ENTITY_TYPE === 'SCHEDULING') {
-      router.push({ pathname: '/(tabs)/scheduling', params: n.SITE_ID ? { siteId: n.SITE_ID } : {} });
+    if (n.ENTITY_TYPE === 'SCHEDULING' || n.ENTITY_TYPE === 'SCHEDULING_CONVERSATION') {
+      const conversation = n.ENTITY_TYPE === 'SCHEDULING_CONVERSATION' ? n.ENTITY_ID?.split(':')[0] : undefined;
+      router.push({
+        pathname: '/(tabs)/scheduling',
+        params: { siteId: n.SITE_ID, conversation, ...(isCertificateNotice(n) ? { certificates: '1' } : {}) },
+      });
       void inbox.reload();
       return;
     }
@@ -159,7 +176,7 @@ export default function Inbox() {
                   {n.SITE_ID ? <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.accent }}>{n.SITE_ID}</Text> : null}
                   {!n.READ_AT ? <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent }} /> : null}
                 </View>}
-                subtitle={n.MESSAGE} meta={when(n.CREATED_AT)} />
+                subtitle={n.MESSAGE ? formatDatesInText(n.MESSAGE) : undefined} meta={when(n.CREATED_AT)} />
             );
           })}
         </Card>

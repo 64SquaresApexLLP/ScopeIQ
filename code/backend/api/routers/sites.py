@@ -35,7 +35,7 @@ def list_sites(user: dict = Depends(current_user), summary: bool = False):
     if user["role"] == "AE_ENGINEER":     # an A&E engineer's list: the sites that have redlines or RFIs for the firm, with the counts
         work = ae_work()
         return [{**{k: s.get(k) for k in _AE_SITE_FIELDS}, **{k.upper(): v for k, v in work[s["SITE_ID"]].items()}} for s in sites if s["SITE_ID"] in work]
-    if user["role"] == "CX_SP" or (summary and user["role"] in ("ADMIN", "SCOPER")):
+    if user["role"] == "CX_SP" or (summary and user["role"] in ("ADMIN", "SCOPER", "PROJECT_MANAGER")):
         return [{**{k: s.get(k) for k in _PROVIDER_SITE_FIELDS}, "DRAWINGS_READY": bool(provider_drawings(s["SITE_ID"], s)), "PHASE": provider_phase(s)} for s in sites]
 
     # Document counts: one query for all sites, grouped by SITE_ID + DOC_TYPE

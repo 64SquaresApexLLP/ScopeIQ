@@ -1,21 +1,23 @@
 // @refresh reset
 // Remount Timeline after development edits so stale form instances are discarded.
 // Construction Scheduling screen:
-// - Admin / Scoper: review schedules, send requests, and track start dates and approval documents.
-// - CX_SP: submit availability, MOS status, and supporting documents.
+// Scoper submits scope, Project Manager finalizes scheduling, and CX SP supplies the crew and dates.
 import * as DocumentPicker from 'expo-document-picker';
 import { router, useLocalSearchParams } from 'expo-router';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ProviderSiteCard } from '../../components/ProviderHome';
 import type { ProviderSiteSummary } from '../../components/ProviderHome';
-import { createWorkPlanDraft, formatCost, prepareWorkPlan, WorkPlanFields, WorkPlanReview } from '../../components/scheduling/WorkPlan';
+import { compareCrewRoles, formatCost, WorkPlanCostSummary } from '../../components/scheduling/WorkPlan';
+import { CrewHandoffCard, SchedulingActivity, TimelineConversation } from '../../components/scheduling/CrewHandoff';
+import type { Handoff } from '../../components/scheduling/CrewHandoff';
 import type { WorkPlan } from '../../components/scheduling/WorkPlan';
 import { colors, radius, space, tint } from '../../components/theme';
-import { Badge, Banner, Button, Card, Chips, Dialog, EmptyState, ErrorView, Icon, IconBadge, Loading, Muted, PageHeader, Row, s, Stat } from '../../components/ui';
+import { Badge, Banner, Button, Card, Chips, Dialog, EmptyState, ErrorView, Icon, IconBadge, Loading, Muted, PageHeader, Row, s, SegmentedTabs, Stat } from '../../components/ui';
 import { api, ApiError, authedUrl } from '../../lib/api';
+import { appendDocumentFile } from '../../lib/documentUpload';
 import { useAuth } from '../../lib/auth';
-import { clean, roleLabel, when } from '../../lib/format';
+import { clean, formatDate, parseCalendarDate, roleLabel, toIsoDate, when } from '../../lib/format';
 import { useApi } from '../../lib/useApi';
 
 const ROOFTOP_HOIST_NOTICE = 'Rooftop hoist over occupied building - crane lift plan and street closure permit';
@@ -30,6 +32,7 @@ interface ReqItem {
 }
 
 interface CxspPlan {
+  roster_version?: string | null;
   mos_ready?: boolean;
   material_date?: string | null;
   crew_date?: string | null;
@@ -50,8 +53,8 @@ interface SchedulingDocument {
 }
 
 interface PermitItem extends SchedulingDocument {
-  start_date?: string | null;
   crew_member_id?: string;
+  sent_at?: string | null;
 }
 
 interface AdminDecision {
@@ -61,6 +64,15 @@ interface AdminDecision {
   note?: string | null;
   decided_by?: string | null;
   decided_at?: string | null;
+}
+
+interface WorkDateReview {
+  id: string;
+  status: 'PENDING' | 'CHANGES_REQUESTED' | 'APPROVED';
+  start_date: string;
+  work_end_date: string;
+  note?: string | null;
+  review_note?: string | null;
 }
 
 const ACCESS_METHODS = ['CRANE', 'CLIMB', 'CLIMB_GIN_POLE', 'MANLIFT', 'STAIR_HOIST'] as const;
@@ -103,6 +115,17 @@ interface CrewMember {
   name: string;
   role: string;
   qualification?: CrewQualification;
+  qualification_window_mismatch?: boolean;
+  documents?: SchedulingDocument[];
+  certificate_feedback?: CertificateFeedback;
+}
+
+interface CertificateRequest {
+  at?: string | null;
+  message?: string | null;
+  crew_member_ids?: string[];
+  requested_member_ids?: string[];
+  received_member_ids?: string[];
 }
 
 type ReviewDecision = 'APPROVED' | 'CHANGES_REQUESTED';
@@ -127,6 +150,14 @@ interface InformationRequest {
   replies?: InformationReply[];
 }
 
+type CertificateChangeAction = 'CORRECT_CERTIFICATE' | 'REPLACE_MEMBER';
+
+interface CertificateFeedback extends InformationRequest {
+  certificate_change: { action: CertificateChangeAction };
+  status: 'CORRECTION_REQUESTED' | 'RESUBMITTED' | 'REPLACEMENT_REQUESTED' | 'REPLACEMENT_PROPOSED';
+  returned_document_ids: string[];
+}
+
 interface SiteSchedule {
   site_id: string;
   site_name?: string;
@@ -143,6 +174,7 @@ interface SiteSchedule {
   removed_devices: number;
   estimated_load_lb: number;
   access_method: string;
+  crane_days?: number | null;
   crew?: CrewSummary;
   rigging_class: string;
   sa_fail: boolean;
@@ -154,26 +186,22 @@ interface SiteSchedule {
   duration_pending_reason?: string | null;
   requirements: ReqItem[];
   cxsp_plan?: CxspPlan | null;
-  scheduling_intake?: { requested_at: string } | null;
+  crew_handoff?: Handoff;
   handoff_version?: string | null;
   submission_review?: SubmissionReview | null;
   information_requests?: InformationRequest[];
   conversation_documents?: SchedulingDocument[];
-  qualification_request?: ReqItem['requested'];
+  qualification_request?: CertificateRequest | null;
   work_readiness_pending?: string[];
   permits?: PermitItem[];
   admin_decision?: AdminDecision | null;
+  work_dates_ready?: boolean;
+  work_date_review?: WorkDateReview | null;
   cxsp_replies?: CxspReply[];
 }
 
 function formatDays(days: number) {
   return `${days.toLocaleString()} ${days === 1 ? 'day' : 'days'}`;
-}
-
-function parseCalendarDate(value: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
-  const date = new Date(`${value}T00:00:00Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? date : null;
 }
 
 function isWeekend(date: Date) {
@@ -261,7 +289,13 @@ function WorkingDaysStat({ days }: { days: number | null }) {
   );
 }
 
-function CrewRoleCounts({ crew, showCountChanges }: { crew: CrewSummary; showCountChanges: boolean }) {
+function crewMemberDocuments(member: CrewMember, permits: PermitItem[] = []) {
+  return [...(member.documents ?? []), ...permits.filter((document) => document.crew_member_id === member.id)];
+}
+
+function CrewRoleCounts({ crew, showCountChanges, crewPermits }: {
+  crew: CrewSummary; showCountChanges: boolean; crewPermits?: PermitItem[];
+}) {
   const [hoveredRole, setHoveredRole] = useState<string | null>(null);
   const [focusedRole, setFocusedRole] = useState<string | null>(null);
   const [pinnedRole, setPinnedRole] = useState<string | null>(null);
@@ -283,7 +317,17 @@ function CrewRoleCounts({ crew, showCountChanges }: { crew: CrewSummary; showCou
 
   const details = (
     <>
-      {visibleMembers.length ? (
+      {visibleMembers.length > 0 && crewPermits ? (
+        <View style={{ gap: space(2) }}>
+          {visibleMembers.map((member) => {
+            const documents = crewMemberDocuments(member, crewPermits);
+            return <View key={member.id} style={crewRoleStyles.memberDocuments}>
+              <Text style={requestStyles.itemTitle}>{member.name}</Text>
+              {documents.length ? <SchedulingDocumentList documents={documents} compact /> : null}
+            </View>;
+          })}
+        </View>
+      ) : visibleMembers.length ? (
         <Row style={{ gap: space(2), flexWrap: 'wrap' }}>
           {visibleMembers.map((member) => (
             <Text key={member.id} style={crewRoleStyles.member}>{member.name}</Text>
@@ -335,7 +379,7 @@ function CrewRoleCounts({ crew, showCountChanges }: { crew: CrewSummary; showCou
       </Row>
       {openRole && (visibleMembers.length > 0 || visibleChange) ? (
         isWeb ? (
-          <View ref={namesPanel} style={crewRoleStyles.panel} accessibilityLiveRegion="polite">
+          <View ref={namesPanel} style={[crewRoleStyles.panel, crewPermits && crewRoleStyles.documentPanel]} accessibilityLiveRegion="polite">
             <Text style={requestStyles.itemTitle}>{openRole}</Text>
             {details}
           </View>
@@ -349,276 +393,75 @@ function CrewRoleCounts({ crew, showCountChanges }: { crew: CrewSummary; showCou
   );
 }
 
-function CrewPlanCard({
-  siteId,
-  suggestedAccessMethod,
-  crew,
-  canEdit,
-  canFinalize,
-  plannedActivities,
-  confirmedStart,
-  handoffVersion,
-  reload,
-}: {
-  siteId: string;
-  suggestedAccessMethod: string;
-  crew: CrewSummary;
-  canEdit: boolean;
-  canFinalize: boolean;
-  plannedActivities: string[];
-  confirmedStart: string;
-  handoffVersion?: string | null;
-  reload: (silent?: boolean) => Promise<void>;
-}) {
-  const [spotter, setSpotter] = useState(crew.dedicated_spotter);
-  const buildCounts = (roles: CrewSummary['roles']) => {
-    const out: Record<string, number> = {};
-    for (const r of roles) {
-      if (r.count != null) out[r.name] = r.count;
-    }
-    return out;
-  };
-  const [roleCounts, setRoleCounts] = useState<Record<string, number>>(() => buildCounts(crew.roles));
-  const [countChangeReason, setCountChangeReason] = useState('');
-  const [rosterNames, setRosterNames] = useState<Record<string, string[]>>(() => {
-    const names: Record<string, string[]> = {};
-    for (const member of crew.members ?? []) (names[member.role] ??= []).push(member.name);
-    return names;
-  });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<ApiError | null>(null);
-  const [savedMsg, setSavedMsg] = useState<string | null>(null);
-  const [draft, setDraft] = useState(() => createWorkPlanDraft(crew.work_plan, plannedActivities));
-  const [workPlanEdited, setWorkPlanEdited] = useState(false);
-
-  const effectiveMethod = crew.confirmed_access_method ?? ACCESS_METHODS.find((method) => method === suggestedAccessMethod);
-  const usesCrane = effectiveMethod === 'CRANE';
-  const countsChanged = crew.roles.some(({ name, count }) => {
-    const previous = count ?? 0;
-    if (name === 'Spotter') return previous !== (spotter ? Math.max(1, roleCounts[name] ?? 1) : 0);
-    return previous !== (roleCounts[name] ?? previous);
-  });
-  const requiresCountReason = canFinalize && countsChanged;
-  const missingCountReason = requiresCountReason && !countChangeReason.trim();
-  const editableRoles = crew.roles.filter((r) => r.name !== 'Spotter' || spotter === true);
-  const rosterSlots = editableRoles.flatMap(({ name: role, count }) => {
-    const length = role === 'Spotter' ? Math.max(1, roleCounts[role] ?? count ?? 1) : (roleCounts[role] ?? count ?? 0);
-    return Array.from({ length }, (_, index) => ({ role, index, name: rosterNames[role]?.[index] ?? '' }));
-  });
-  const members = rosterSlots.map(({ name, role }) => ({ name: name.trim().replace(/\s+/g, ' '), role }))
-    .filter(({ name }) => name);
-  const previousNames = new Set((crew.members ?? []).map(({ name, role }) => `${role}:${name}`));
-  const rosterChanged = members.length !== previousNames.size || members.some(({ role, name }) => !previousNames.has(`${role}:${name}`));
-  const plannedCounts: Record<string, number> = {};
-  for (const { role } of rosterSlots) plannedCounts[role] = (plannedCounts[role] ?? 0) + 1;
-  const quote = prepareWorkPlan(draft, plannedCounts, usesCrane);
-  const changed = spotter !== crew.dedicated_spotter || countsChanged || rosterChanged || workPlanEdited;
-  const spotterPending = effectiveMethod === 'CRANE' && spotter == null;
-  const completeRoster = members.length > 0 && members.length === rosterSlots.length;
-  const rosterFinalized = Boolean(crew.finalized && crew.members?.length);
-  const pricingSaved = Boolean(crew.work_plan?.costs);
-  const canSubmit = Boolean(effectiveMethod && completeRoster && !spotterPending && quote.costs);
-
-  const setRoleCount = (name: string, nextVal: number) => {
-    setRoleCounts((prev) => ({ ...prev, [name]: Math.max(name === 'Spotter' ? 1 : 0, Math.min(50, nextVal)) }));
-  };
-
-  const save = async (finalizeList: boolean) => {
-    if (busy || missingCountReason || quote.invalidRate || (finalizeList && !canSubmit)) return;
-    setBusy(true);
-    setError(null);
-    setSavedMsg(null);
-    try {
-      const payloadCounts: Record<string, number> = { ...roleCounts };
-      if (spotter === true && payloadCounts.Spotter == null) {
-        payloadCounts.Spotter = 1;
-      }
-      const saved = await api.post<{ work_plan?: WorkPlan | null }>(`/scheduling/sites/${siteId}/crew-plan`, {
-        access_method: finalizeList ? effectiveMethod : crew.confirmed_access_method,
-        dedicated_spotter: spotter,
-        scope_run_id: crew.scope_run_id,
-        lift_plan_reference: crew.lift_plan_reference ?? null,
-        role_counts: payloadCounts,
-        crew_count_change_reason: requiresCountReason ? countChangeReason.trim() : undefined,
-        members,
-        work_plan: quote.plan,
-        finalized: finalizeList,
-      });
-      if (!saved?.work_plan || (finalizeList && !saved.work_plan.costs)) {
-        throw new ApiError(502, 'WORK_PLAN_NOT_SAVED', 'The server did not confirm the work plan save. Your entries are still in this form. Try saving again.');
-      }
-      setCountChangeReason('');
-      setWorkPlanEdited(false);
-      setSavedMsg(finalizeList ? 'Crew and work plan finalized.' : 'Crew and work plan draft saved.');
-      await reload(true);
-    } catch (e) {
-      setError(e as ApiError);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Card style={{ gap: space(3), zIndex: canEdit ? 1 : undefined }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: space(2) }}>
-        <View style={{ flex: 1, minWidth: 220 }}>
-          <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text }}>Crew requirements</Text>
-          <Muted>
-            {`${crew.core_headcount} in the core crew${crew.crane_headcount_before_spotter == null ? '' : ` · ${crew.crane_headcount_before_spotter} during crane lifts before any spotter`}${rosterFinalized ? ' · Finalized by CX SP' : '. Counts use provisional staffing templates.'}`}
-          </Muted>
-        </View>
-        {rosterFinalized ? <Badge text="Crew Finalized" color={colors.ok} dot /> : <Badge text="Pending Finalization" color={colors.warn} dot />}
-      </View>
-      <CrewRoleCounts crew={crew} showCountChanges={!canEdit} />
-      {crew.pending_reason && !spotterPending && !crew.finalized ? (
-        <Muted>{effectiveMethod ? 'The peak crew count is confirmed when the roster is finalized.' : crew.pending_reason}</Muted>
-      ) : null}
-      {canEdit && crew.crew_count_change?.reason ? (
-        <View style={{ gap: space(1), padding: space(3), borderRadius: radius.md, backgroundColor: colors.surfaceAlt }}>
-          <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600' }}>Last crew count change</Text>
-          <Muted>{crew.crew_count_change.changes.map(({ role, before, after }) => `${role} ${before} → ${after}`).join(' · ')}</Muted>
-          <Text style={{ color: colors.text, fontSize: 13 }}>{crew.crew_count_change.reason}</Text>
-        </View>
-      ) : null}
-      {canEdit ? (
-        <View style={{ gap: space(3), paddingTop: space(2), borderTopWidth: 1, borderTopColor: colors.border }}>
-          <View style={{ gap: 6 }}>
-            <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.text }}>Update crew member counts (if changed)</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space(2) }}>
-              {editableRoles.map((r) => {
-                const val = roleCounts[r.name] ?? r.count ?? (r.name === 'Spotter' ? 1 : 0);
-                return (
-                  <View key={r.name} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: space(2.5), paddingVertical: space(1.5), borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: '#fff' }}>
-                    <Text style={{ fontSize: 12, color: colors.text, fontWeight: '600' }}>{r.name}</Text>
-                    <Pressable disabled={busy} onPress={() => setRoleCount(r.name, val - 1)}
-                      style={{ width: 24, height: 24, borderRadius: 6, backgroundColor: colors.surfaceAlt, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.border }}>
-                      <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>-</Text>
-                    </Pressable>
-                    <Text style={{ minWidth: 18, textAlign: 'center', fontSize: 13.5, fontWeight: '700', color: colors.text }}>{val}</Text>
-                    <Pressable disabled={busy} onPress={() => setRoleCount(r.name, val + 1)}
-                      style={{ width: 24, height: 24, borderRadius: 6, backgroundColor: colors.surfaceAlt, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.border }}>
-                      <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>+</Text>
-                    </Pressable>
-                  </View>
-                );
-              })}
-            </View>
-            {requiresCountReason ? (
-              <View style={{ gap: space(1) }}>
-                <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600' }}>Reason for crew count change (required)</Text>
-                <TextInput accessibilityLabel="Reason for crew count change" style={[s.input, { minHeight: 64, textAlignVertical: 'top' }]}
-                  multiline placeholder="Explain why the crew count changed" value={countChangeReason} onChangeText={setCountChangeReason}
-                  maxLength={500} editable={!busy} />
-              </View>
-            ) : null}
-          </View>
-          {usesCrane ? (
-            <View style={{ gap: 6 }}>
-              <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.text }}>Spotter required?</Text>
-              <Chips value={spotter == null ? 'PENDING' : spotter ? 'YES' : 'NO'}
-                options={[
-                  { key: 'PENDING', label: 'Pending' },
-                  { key: 'YES', label: 'Required (Yes)' },
-                  { key: 'NO', label: 'Not required' },
-                ]}
-                onChange={(value) => {
-                  if (busy) return;
-                  const nextSpotter = value === 'PENDING' ? null : value === 'YES';
-                  setSpotter(nextSpotter);
-                  if (nextSpotter === true && (roleCounts.Spotter == null || roleCounts.Spotter === 0)) {
-                    setRoleCount('Spotter', 1);
-                  }
-                }} />
-            </View>
-          ) : null}
-          <View style={{ gap: space(2) }}>
-            <Text style={{ fontSize: 13.5, fontWeight: '700', color: colors.text }}>Assigned Crew</Text>
-            <Muted>Add the name of each person assigned to the planned roles.</Muted>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space(2) }}>
-              {rosterSlots.map(({ role, index, name }) => (
-                <View key={`${role}:${index}`} style={{ flexBasis: 200, flexGrow: 1, gap: space(1) }}>
-                  <Muted>{`${role} ${index + 1}`}</Muted>
-                  <TextInput style={s.input} accessibilityLabel={`${role} ${index + 1} name`} placeholder="Crew member name"
-                    value={name} maxLength={120} editable={!busy} onChangeText={(value) => setRosterNames((previous) => {
-                      const roleNames = [...(previous[role] ?? [])];
-                      roleNames[index] = value;
-                      return { ...previous, [role]: roleNames };
-                    })} />
-                </View>
-              ))}
-            </View>
-          </View>
-          <WorkPlanFields draft={draft} counts={plannedCounts} usesCrane={usesCrane} busy={busy} quote={quote}
-            dateForDay={(day) => workPlanEdited ? '' : estimatedWorkEndDate(parseCalendarDate(confirmedStart), day)}
-            onChange={(value) => {
-              setDraft(value);
-              setWorkPlanEdited(true);
-            }} />
-          {error ? <ErrorView error={error} /> : null}
-          {rosterFinalized && !pricingSaved ? (
-            <Banner kind="warn" title="Crew pricing missing">
-              Enter the rates and finalize the crew and work plan to submit the costs to Admin.
-            </Banner>
-          ) : rosterFinalized ? (
-            <Banner kind={handoffVersion ? 'ok' : 'info'} title={handoffVersion ? 'Sent to Admin' : 'Crew and work plan finalized'}>
-              {handoffVersion
-                ? 'Admin can review the crew, costs, work plan, and dates in Timeline.'
-                : 'Select Finalize Availability in the Availability Calendar to send the submission to Admin.'}
-            </Banner>
-          ) : savedMsg ? <Banner kind="ok" title="Work plan saved">{savedMsg}</Banner> : null}
-          <Row style={{ gap: space(2), flexWrap: 'wrap' }}>
-            <Button small kind="secondary" title={busy ? 'Saving…' : 'Save draft'}
-              disabled={busy || !changed || missingCountReason || quote.invalidRate} onPress={() => save(false)} />
-            {canFinalize ? (
-              <Button small icon="check-circle" title={busy ? 'Saving…' : 'Finalize Crew & Work Plan'}
-                disabled={busy || missingCountReason || !canSubmit || (rosterFinalized && pricingSaved && !changed)}
-                onPress={() => save(true)} />
-            ) : null}
-          </Row>
-        </View>
-      ) : null}
-    </Card>
-  );
+function CrewRequirementsCard({ crew, crewPermits }: { crew: CrewSummary; crewPermits?: PermitItem[] }) {
+  return <Card style={{ gap: space(3) }}>
+    <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text }}>Crew requirements</Text>
+    <CrewRoleCounts crew={crew} showCountChanges crewPermits={crewPermits} />
+    {crew.pending_reason && !crew.finalized ? <Muted>{crew.pending_reason}</Muted> : null}
+  </Card>;
 }
 
 function CalendarDateInput({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  const [touched, setTouched] = useState(false);
+  const [pickerFocused, setPickerFocused] = useState(false);
+  const iso = toIsoDate(value);
+  const invalid = touched && !!value.trim() && !iso;
+  const web = Platform.OS === 'web';
   return (
     <View style={{ flex: 1, minWidth: 200, gap: 6 }}>
       <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.text }}>{label}</Text>
-      {Platform.OS === 'web' ? (
-        <input
-          type="date"
-          aria-label={label}
-          value={value}
-          onChange={(e: any) => onChange(e.target.value)}
-          style={{
-            height: 40, padding: '0 12px', borderRadius: 8, border: `1px solid ${colors.border}`,
-            fontSize: 13.5, color: colors.text, backgroundColor: '#fff', fontFamily: 'inherit',
-          }}
-        />
-      ) : (
+      <View style={{ position: 'relative' }}>
         <TextInput
           accessibilityLabel={label}
-          style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: space(3), height: 40, fontSize: 13.5, color: colors.text, backgroundColor: '#fff' }}
-          placeholder="YYYY-MM-DD"
-          placeholderTextColor="#A9B3C2"
+          accessibilityHint="Enter a date in DD-MM-YYYY format"
+          style={[s.input, web && { paddingRight: 48 }, invalid && { borderColor: colors.danger }]}
+          placeholder="DD-MM-YYYY"
+          placeholderTextColor={colors.faint}
           value={value}
           onChangeText={onChange}
+          onBlur={() => setTouched(true)}
+          autoCorrect={false}
+          maxLength={10}
         />
-      )}
+        {web ? (
+          <View style={[calendarDateStyles.picker, pickerFocused && calendarDateStyles.pickerFocused]}>
+            <Icon name="calendar" size={17} color={colors.accent} />
+            <input type="date" aria-label={`Pick ${label}`} value={iso ?? ''}
+              onFocus={() => setPickerFocused(true)} onBlur={() => setPickerFocused(false)}
+              onChange={(event) => onChange(formatDate(event.currentTarget.value) ?? '')}
+              onClick={(event) => {
+                try { event.currentTarget.showPicker?.(); } catch { /* Keep the browser's default picker behavior. */ }
+              }}
+              style={{ position: 'absolute', inset: 0, width: '100%', minWidth: 0, margin: 0, opacity: 0, cursor: 'pointer' }} />
+          </View>
+        ) : null}
+      </View>
+      {invalid ? <Text accessibilityLiveRegion="polite" style={{ color: colors.danger, fontSize: 12 }}>
+        Enter a valid date in DD-MM-YYYY format.
+      </Text> : null}
     </View>
   );
 }
 
-function ProviderSubmissionCard({ site, canReview, reload }: { site: SiteSchedule; canReview: boolean; reload: () => Promise<void> }) {
+const calendarDateStyles = StyleSheet.create({
+  picker: {
+    position: 'absolute', top: 3, right: 3, bottom: 3, width: 38,
+    borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center',
+  },
+  pickerFocused: { backgroundColor: tint.info.bg },
+});
+
+function ProviderSubmissionCard({ site, canReview, showCosts = false, showBudgetBreakdown = true, showCrewDocuments = false, reload }: {
+  site: SiteSchedule; canReview: boolean; showCosts?: boolean; showBudgetBreakdown?: boolean; showCrewDocuments?: boolean;
+  reload: () => Promise<void>;
+}) {
   const version = site.handoff_version;
   const review = site.submission_review;
   const plan = canReview && !version ? null : site.cxsp_plan;
   const members = version ? (site.crew?.members ?? []) : [];
-  const workPlan = canReview && version ? site.crew?.work_plan : null;
+  const workPlan = showCosts && version ? site.crew?.work_plan : null;
   const crewCost = workPlan?.costs?.crew_cents;
-  const workStart = site.admin_decision?.handoff_version === version
-    ? parseCalendarDate(site.admin_decision?.start_date ?? '') : null;
+  const availabilityReceived = !!plan?.finalized && !!plan.mos_ready;
   const [requestNote, setRequestNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
@@ -647,17 +490,19 @@ function ProviderSubmissionCard({ site, canReview, reload }: { site: SiteSchedul
           <Text accessibilityRole="header" style={requestStyles.sectionTitle}>{canReview ? 'CX SP Submission Review' : 'CX SP Scheduling Plan'}</Text>
           {plan?.submitted_at ? <Muted>{`Submitted ${when(plan.submitted_at)}`}</Muted> : null}
         </View>
-        <Badge text={review?.decision === 'APPROVED' ? 'Approved' : review?.decision === 'CHANGES_REQUESTED' ? 'Changes requested'
-          : version ? 'Ready for review' : 'Awaiting submission'} color={review?.decision === 'APPROVED' ? colors.ok : colors.warn} />
+        <Badge text={!showCosts && availabilityReceived ? 'Availability received'
+          : review?.decision === 'APPROVED' ? 'Approved' : review?.decision === 'CHANGES_REQUESTED' ? 'Changes requested'
+            : version ? 'Ready for review' : availabilityReceived ? 'Availability received' : 'Awaiting submission'}
+          color={review?.decision === 'APPROVED' || availabilityReceived ? colors.ok : colors.warn} />
       </Row>
       {canReview && !version ? <Muted>Availability, assigned crew, and the priced work plan will appear here when CX SP finalizes the submission.</Muted> : null}
       {plan ? (
         <Row style={{ flexWrap: 'wrap', gap: space(2) }}>
           {[
-            ['Material / MOS Date', plan.material_date],
+            [plan.mos_ready ? 'Material on Site Since' : 'Material / MOS Date', formatDate(plan.material_date)],
             ['Material Status', plan.mos_ready ? 'On site' : 'Pending delivery'],
-            ['Crew Available', plan.crew_date],
-            ['Equipment Available', plan.crane_date],
+            ['Crew Available', formatDate(plan.crew_date)],
+            ['Equipment Available', formatDate(plan.crane_date)],
           ].map(([label, value]) => (
             <View key={label} style={{ minWidth: 150, padding: space(2.5), borderRadius: radius.md, backgroundColor: colors.surfaceAlt }}>
               <Muted>{label}</Muted>
@@ -667,10 +512,10 @@ function ProviderSubmissionCard({ site, canReview, reload }: { site: SiteSchedul
         </Row>
       ) : null}
       {plan?.notes ? <Muted>{`CX SP notes · ${plan.notes}`}</Muted> : null}
-      {canReview && version && !workPlan?.costs ? (
-        <Banner kind="warn" title="Crew pricing missing">CX SP needs to submit the priced work plan.</Banner>
+      {showCosts && version && !workPlan?.costs ? (
+        <Banner kind="warn" title="Crew pricing missing">The priced work plan has not been recorded.</Banner>
       ) : null}
-      {canReview && members.length ? (
+      {showCosts && members.length ? (
         <View style={{ gap: space(2) }}>
           <Text style={requestStyles.itemTitle}>Assigned Crew</Text>
           <View style={requestStyles.list}>
@@ -681,10 +526,14 @@ function ProviderSubmissionCard({ site, canReview, reload }: { site: SiteSchedul
             </View>
             {members.map((member) => {
               const rate = workPlan?.role_rates_cents[member.role];
+              const documents = showCrewDocuments ? crewMemberDocuments(member, site.permits) : [];
               return (
                 <View key={member.id} style={[crewReviewStyles.row, requestStyles.itemDivider]}>
                   <Muted style={crewReviewStyles.role}>{member.role}</Muted>
-                  <Text style={[requestStyles.itemTitle, crewReviewStyles.name]}>{member.name}</Text>
+                  <View style={[crewReviewStyles.name, { gap: space(1.5) }]}>
+                    <Text style={requestStyles.itemTitle}>{member.name}</Text>
+                    {documents.length ? <SchedulingDocumentList documents={documents} compact /> : null}
+                  </View>
                   <Text style={[requestStyles.itemTitle, crewReviewStyles.rate]}>{rate == null ? '—' : formatCost(rate)}</Text>
                 </View>
               );
@@ -698,8 +547,8 @@ function ProviderSubmissionCard({ site, canReview, reload }: { site: SiteSchedul
           </View>
         </View>
       ) : null}
-      {workPlan ? <WorkPlanReview plan={workPlan} dateForDay={(day) => estimatedWorkEndDate(workStart, day)} /> : null}
-      {review?.note ? <Muted>{`Admin feedback · ${review.note}`}</Muted> : null}
+      {showBudgetBreakdown && workPlan ? <WorkPlanCostSummary plan={workPlan} finalized={site.crew?.finalized === true} /> : null}
+      {review?.note ? <Muted>{`Review feedback · ${review.note}`}</Muted> : null}
       {(site.cxsp_replies ?? []).map((reply, index) => (
         <View key={`${reply.key}-${index}`} style={{ padding: space(2.5), borderRadius: radius.md, backgroundColor: colors.surfaceAlt, gap: space(1) }}>
           <Text style={requestStyles.itemTitle}>{reply.label || reply.key}</Text>
@@ -734,9 +583,10 @@ function ProviderSubmissionCard({ site, canReview, reload }: { site: SiteSchedul
   );
 }
 
-function CrewConversationThread({ request, canReply, reload }: {
+function CrewConversationThread({ request, canReply, replacement = false, reload }: {
   request: InformationRequest;
   canReply: boolean;
+  replacement?: boolean;
   reload: (silent?: boolean) => Promise<void>;
 }) {
   const [message, setMessage] = useState('');
@@ -763,7 +613,7 @@ function CrewConversationThread({ request, canReply, reload }: {
   return (
     <View style={{ gap: space(2), padding: space(3), borderRadius: radius.md, backgroundColor: colors.surfaceAlt }}>
       <Row style={{ justifyContent: 'space-between' }}>
-        <Text style={requestStyles.itemTitle}>{canReply ? 'Admin' : `Admin to ${recipient}`}</Text>
+        <Text style={requestStyles.itemTitle}>{canReply ? 'Project Manager' : `Project Manager to ${recipient}`}</Text>
         <Badge text={replies.length ? 'Replied' : 'Awaiting reply'} color={replies.length ? colors.ok : colors.warn} />
       </Row>
       <Text style={{ color: colors.text, fontSize: 13 }}>{request.message}</Text>
@@ -777,9 +627,10 @@ function CrewConversationThread({ request, canReply, reload }: {
       {canReply ? (
         <>
           <TextInput style={[s.input, { minHeight: 64, textAlignVertical: 'top' }]} multiline value={message}
-            onChangeText={setMessage} accessibilityLabel="Reply to Admin" placeholder="Write your reply"
+            onChangeText={setMessage} accessibilityLabel={replacement ? 'Proposed replacement details' : 'Reply to Project Manager'}
+            placeholder={replacement ? 'Enter the replacement name and qualifications' : 'Write your reply'}
             maxLength={1000} editable={!busy} />
-          <Button small icon="send" title={busy ? 'Sending…' : 'Reply to Admin'} disabled={!message.trim() || busy}
+          <Button small icon="send" title={busy ? 'Sending…' : replacement ? 'Propose replacement' : 'Reply to Project Manager'} disabled={!message.trim() || busy}
             onPress={sendReply} style={{ alignSelf: 'flex-start' }} />
         </>
       ) : null}
@@ -788,11 +639,14 @@ function CrewConversationThread({ request, canReply, reload }: {
   );
 }
 
-function CrewConversationCard({ site, isAdmin, reload }: { site: SiteSchedule; isAdmin: boolean; reload: (silent?: boolean) => Promise<void> }) {
+function CrewConversationCard({ site, role, reload }: {
+  site: SiteSchedule; role: 'ADMIN' | 'PROJECT_MANAGER' | 'CX_SP'; reload: (silent?: boolean) => Promise<void>;
+}) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
-  const canSend = isAdmin && !!site.handoff_version && site.submission_review?.decision === 'APPROVED';
+  const isProvider = role === 'CX_SP';
+  const canSend = role === 'PROJECT_MANAGER' && !!site.handoff_version && site.submission_review?.decision === 'APPROVED';
   const requests = site.information_requests ?? [];
   const documents = site.conversation_documents ?? [];
 
@@ -814,7 +668,7 @@ function CrewConversationCard({ site, isAdmin, reload }: { site: SiteSchedule; i
   };
 
   const upload = async () => {
-    if (isAdmin || busy) return;
+    if (!isProvider || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -829,10 +683,10 @@ function CrewConversationCard({ site, isAdmin, reload }: { site: SiteSchedule; i
     }
   };
 
-  if (isAdmin && !canSend && !requests.length && !documents.length) return null;
+  if (!requests.length && (isProvider || (!canSend && !documents.length))) return null;
   return (
     <Card style={{ gap: space(3) }}>
-      <Text accessibilityRole="header" style={requestStyles.sectionTitle}>{isAdmin ? 'Crew Information Requests' : 'Crew Conversation with Admin'}</Text>
+      <Text accessibilityRole="header" style={requestStyles.sectionTitle}>{isProvider ? 'Crew Conversation with Project Manager' : 'Crew Information Requests'}</Text>
       {canSend ? (
         <>
           <Muted>To CX Service Provider</Muted>
@@ -843,15 +697,14 @@ function CrewConversationCard({ site, isAdmin, reload }: { site: SiteSchedule; i
             onPress={send} style={{ alignSelf: 'flex-start' }} />
         </>
       ) : null}
-      {!isAdmin && !requests.length ? <Muted>No crew information requests from Admin yet.</Muted> : null}
       {requests.map((request) => (
-        <CrewConversationThread key={request.id} request={request} canReply={!isAdmin} reload={reload} />
+        <CrewConversationThread key={request.id} request={request} canReply={isProvider} reload={reload} />
       ))}
-      {!isAdmin || documents.length ? (
+      {isProvider || documents.length ? (
         <View style={{ gap: space(2) }}>
           <Row style={{ justifyContent: 'space-between' }}>
             <Text accessibilityRole="header" style={requestStyles.itemTitle}>Shared Documents</Text>
-            {!isAdmin ? <Button small kind="secondary" icon="upload" title={busy ? 'Uploading…' : 'Upload Document'}
+            {isProvider ? <Button small kind="secondary" icon="upload" title={busy ? 'Uploading…' : 'Upload Document'}
               disabled={busy} onPress={upload} /> : null}
           </Row>
           {documents.length ? <SchedulingDocumentList documents={documents} /> : null}
@@ -862,38 +715,34 @@ function CrewConversationCard({ site, isAdmin, reload }: { site: SiteSchedule; i
   );
 }
 
-function AdminStartDateCard({ site, workingDays, reload }: { site: SiteSchedule; workingDays: number | null; reload: () => Promise<void> }) {
-  const saved = site.admin_decision;
-  const [startDate, setStartDate] = useState(saved?.start_date ?? '');
-  const [endDateOverride, setEndDateOverride] = useState<string | null>(null);
-  const [note, setNote] = useState(saved?.note ?? '');
+function WorkDatesCard({ site, role, workingDays, reload }: {
+  site: SiteSchedule; role: 'SCOPER' | 'PROJECT_MANAGER'; workingDays: number | null;
+  reload: (silent?: boolean) => Promise<void>;
+}) {
+  const proposal = site.work_date_review;
+  const [startDate, setStartDate] = useState(formatDate(proposal?.start_date) ?? '');
+  const [endDateOverride, setEndDateOverride] = useState<string | null>(formatDate(proposal?.work_end_date));
+  const [note, setNote] = useState(proposal?.note ?? '');
+  const [reason, setReason] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
-
-  const startValue = startDate.trim();
-  const selectedStart = parseCalendarDate(startValue);
-  const sameStart = startValue === saved?.start_date;
-  const weekendStart = selectedStart != null && isWeekend(selectedStart) && !sameStart;
-  const estimatedEnd = estimatedWorkEndDate(selectedStart, workingDays);
-  const savedEnd = sameStart ? saved?.work_end_date : null;
-  const newWorkPlan = site.crew?.work_plan && saved?.handoff_version !== site.handoff_version;
-  const workEndDate = endDateOverride ?? (savedEnd && (!newWorkPlan || savedEnd >= estimatedEnd) ? savedEnd : estimatedEnd);
-  const approved = site.submission_review?.decision === 'APPROVED';
-  const canSaveDate = selectedStart != null && !weekendStart && (site.handoff_version ? approved : sameStart);
-  const changed = !sameStart || note.trim() !== (saved?.note ?? '') || workEndDate.trim() !== (saved?.work_end_date ?? '')
-    || Boolean(site.handoff_version && site.handoff_version !== saved?.handoff_version);
-
-  const save = async () => {
-    if (!canSaveDate || busy || !changed) return;
+  const canPropose = role === 'SCOPER' && site.work_dates_ready && proposal?.status !== 'PENDING';
+  const canReview = role === 'PROJECT_MANAGER' && proposal?.status === 'PENDING' && site.work_dates_ready;
+  const isoStart = toIsoDate(startDate);
+  const selectedStart = parseCalendarDate(isoStart ?? '');
+  const weekendStart = selectedStart != null && isWeekend(selectedStart);
+  const workEndDate = endDateOverride ?? formatDate(estimatedWorkEndDate(selectedStart, workingDays)) ?? '';
+  const isoEnd = toIsoDate(workEndDate);
+  const canSendDate = !!selectedStart && !weekendStart && !!site.handoff_version && (!workEndDate.trim() || !!isoEnd);
+  const statusText = proposal?.status === 'PENDING' ? 'Awaiting PM review'
+    : proposal?.status === 'CHANGES_REQUESTED' ? 'Changes requested' : 'Propose work dates';
+  const send = async (path: string, payload: object) => {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      await api.post(`/scheduling/sites/${site.site_id}/start-date`, {
-        start_date: startValue,
-        work_end_date: workEndDate.trim() || null,
-        note: note.trim() || null,
-      });
-      await reload();
+      await api.post(`/scheduling/sites/${site.site_id}/${path}`, payload);
+      await reload(true);
     } catch (e) {
       setError(e as ApiError);
     } finally {
@@ -903,25 +752,55 @@ function AdminStartDateCard({ site, workingDays, reload }: { site: SiteSchedule;
 
   return (
     <Card style={{ gap: space(3) }}>
-      <View>
-        <Text accessibilityRole="header" style={{ fontSize: 15, fontWeight: '700', color: colors.text }}>Work Start Date</Text>
-        <Muted>{approved ? 'Confirm the work dates to begin verifying crew qualifications.'
-          : 'Approve the current CX SP submission before confirming the work dates.'}</Muted>
-      </View>
-      <Row style={{ flexWrap: 'wrap', gap: space(3) }}>
-        <CalendarDateInput label="Work Start Date" value={startDate} onChange={(value) => {
-          setStartDate(value);
-          setEndDateOverride(null);
-        }} />
-        <CalendarDateInput label="Work End Date" value={workEndDate} onChange={setEndDateOverride} />
-      </Row>
-      {weekendStart ? <Text style={{ color: colors.warn }}>Choose a Monday through Friday start date.</Text> : null}
-      <TextInput style={[s.input, { minHeight: 64, textAlignVertical: 'top' }]} multiline
-        accessibilityLabel="Optional note for CX SP and Scoper" placeholder="Optional note for CX SP and Scoper"
-        placeholderTextColor={colors.faint} value={note} onChangeText={setNote} />
+      <Text accessibilityRole="header" style={requestStyles.sectionTitle}>{statusText}</Text>
+      {proposal?.start_date ? (
+        <Muted>{proposal.work_end_date === proposal.start_date || !proposal.work_end_date
+          ? formatDate(proposal.start_date) ?? '—'
+          : `${formatDate(proposal.start_date) ?? '—'} to ${formatDate(proposal.work_end_date) ?? '—'}`}</Muted>
+      ) : null}
+      {proposal?.note ? <Muted>{proposal.note}</Muted> : null}
+      {proposal?.review_note ? <Banner kind={proposal.status === 'CHANGES_REQUESTED' ? 'warn' : 'info'}
+        title="Project Manager feedback">{proposal.review_note}</Banner> : null}
+      {role === 'SCOPER' && !site.work_dates_ready ? (
+        <Muted>Once materials and availability are confirmed and the work plan is finalized, choose the start date for PM review.</Muted>
+      ) : null}
+      {canPropose ? <>
+        <Row style={{ flexWrap: 'wrap', gap: space(3) }}>
+          <CalendarDateInput label="Proposed Start Date" value={startDate} onChange={(value) => {
+            setStartDate(value);
+            setEndDateOverride(null);
+          }} />
+          <CalendarDateInput label="Work End Date" value={workEndDate} onChange={setEndDateOverride} />
+        </Row>
+        {weekendStart ? <Text style={{ color: colors.warn }}>Choose a Monday through Friday start date.</Text> : null}
+        <TextInput style={[s.input, { minHeight: 64, textAlignVertical: 'top' }]} multiline
+          accessibilityLabel="Note for Project Manager" placeholder="Note for Project Manager (optional)"
+          maxLength={500} value={note} onChangeText={setNote} editable={!busy} />
+        <Button small icon="send" title="Send dates to Project Manager" disabled={busy || !canSendDate}
+          onPress={() => send('start-date', { handoff_version: site.handoff_version, start_date: isoStart,
+            work_end_date: isoEnd, note: note.trim() || null })} />
+      </> : null}
+      {canReview && proposal ? (
+        reason === null ? (
+          <Row style={{ gap: space(2), flexWrap: 'wrap' }}>
+            <Button small icon="check-circle" title="Approve and notify Admin" disabled={busy}
+              onPress={() => send('work-date-review', { proposal_id: proposal.id, decision: 'APPROVED' })} />
+            <Button small kind="secondary" title="Request date changes" disabled={busy} onPress={() => setReason('')} />
+          </Row>
+        ) : (
+          <>
+            <TextInput style={[s.input, { minHeight: 64, textAlignVertical: 'top' }]} multiline
+              accessibilityLabel="Reason for date changes" placeholder="Explain what the Scoper should change"
+              maxLength={500} value={reason} onChangeText={setReason} editable={!busy} />
+            <Row style={{ gap: space(2), flexWrap: 'wrap' }}>
+              <Button small kind="secondary" title="Cancel" disabled={busy} onPress={() => setReason(null)} />
+              <Button small icon="send" title="Send back to Scoper" disabled={busy || !reason.trim()}
+                onPress={() => send('work-date-review', { proposal_id: proposal.id, decision: 'CHANGES_REQUESTED', note: reason.trim() })} />
+            </Row>
+          </>
+        )
+      ) : null}
       {error ? <ErrorView error={error} /> : null}
-      <Button icon="calendar" title={busy ? 'Saving…' : 'Save Work Start Date'} style={{ alignSelf: 'flex-end' }}
-        disabled={busy || !changed || !canSaveDate} onPress={save} />
     </Card>
   );
 }
@@ -933,28 +812,49 @@ async function pickSchedulingDocument() {
   if (!file) return null;
   const form = new FormData();
   form.append('document_name', file.name.slice(0, 160));
-  if (Platform.OS === 'web' && file.file) form.append('file', file.file, file.name);
-  else form.append('file', { uri: file.uri, name: file.name, type: file.mimeType ?? 'application/octet-stream' } as unknown as Blob);
+  appendDocumentFile(form, 'file', file);
   return form;
 }
 
-function SchedulingDocumentList({ documents }: { documents: SchedulingDocument[] }) {
+function SchedulingDocumentList({ documents, certificate, compact, returnedIds, onRequestChanges }: {
+  documents: SchedulingDocument[]; certificate?: boolean; compact?: boolean; returnedIds?: string[];
+  onRequestChanges?: (document: SchedulingDocument) => void;
+}) {
   return (
     <View style={{ gap: space(2) }}>
       {documents.map((document, index) => {
+        const openDocument = () => Linking.openURL(authedUrl(certificate || compact ? `${document.url}?inline=true` : document.url));
         const details = [
           document.uploaded_at ? `Uploaded ${when(document.uploaded_at)}` : null,
           document.uploaded_by ? `By ${document.uploaded_by}` : null,
         ].filter(Boolean).join(' · ');
+        if (certificate) return (
+          <View key={document.document_id ?? document.url} style={certificateStyles.documentRow}>
+            <Row style={{ flex: 1, minWidth: 150, flexWrap: 'nowrap' }}>
+              <Icon name="file-text" size={15} color={colors.accent} />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={requestStyles.itemTitle}>{document.name}</Text>
+                {details ? <Muted>{details}</Muted> : null}
+              </View>
+            </Row>
+            <Row style={{ marginLeft: 'auto' }}>
+              {document.document_id && returnedIds?.includes(document.document_id) ? <Badge text="Returned" color={colors.warn} /> : null}
+              <Button small kind="secondary" icon="external-link" title="View document" onPress={openDocument} />
+              {document.document_id && onRequestChanges ? (
+                <Button small kind="secondary" title="Request changes" onPress={() => onRequestChanges(document)} />
+              ) : null}
+            </Row>
+          </View>
+        );
         return (
           <Pressable key={document.document_id ?? `${document.url}-${index}`} accessibilityRole="link"
-            onPress={() => Linking.openURL(authedUrl(document.url))}
-            style={{ flexDirection: 'row', alignItems: 'center', gap: space(2), padding: space(2.5),
+            accessibilityLabel={compact ? `View document ${document.name}` : undefined} onPress={openDocument}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: space(2), padding: compact ? space(1.5) : space(2.5),
               borderRadius: radius.md, borderWidth: 1, borderColor: colors.border }}>
             <Icon name="file-text" size={15} color={colors.accent} />
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={{ fontSize: 13.5, fontWeight: '600', color: colors.text }}>{document.name}</Text>
-              {details ? <Muted>{details}</Muted> : null}
+              {!compact && details ? <Muted>{details}</Muted> : null}
             </View>
             <Icon name="external-link" size={14} color={colors.muted} />
           </Pressable>
@@ -980,17 +880,22 @@ function RequirementRow({ requirement, divided = false }: { requirement: ReqItem
 function AvailabilityCard({ site, reload }: { site: SiteSchedule; reload: (silent?: boolean) => Promise<void> }) {
   const saved = site.cxsp_plan;
   const [mosReady, setMosReady] = useState<'YES' | 'NO'>(saved?.mos_ready ? 'YES' : 'NO');
-  const [materialDate, setMaterialDate] = useState(saved?.material_date ?? '');
-  const [crewDate, setCrewDate] = useState(saved?.crew_date ?? '');
-  const [equipmentDate, setEquipmentDate] = useState(saved?.crane_date ?? '');
+  const [materialDate, setMaterialDate] = useState(formatDate(saved?.material_date) ?? '');
+  const [crewDate, setCrewDate] = useState(formatDate(saved?.crew_date) ?? '');
+  const [equipmentDate, setEquipmentDate] = useState(formatDate(saved?.crane_date) ?? '');
   const [notes, setNotes] = useState(saved?.notes ?? '');
   const [busy, setBusy] = useState<'draft' | 'final' | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
-  const method = site.crew?.confirmed_access_method ?? site.access_method;
+  const method = site.crew_handoff?.offer?.access_method ?? site.crew?.confirmed_access_method ?? site.access_method;
   const needsEquipment = method !== 'CLIMB';
-  const finalized = saved?.finalized && saved.equipment_method === method;
-  const changed = !saved || materialDate !== (saved.material_date ?? '') || crewDate !== (saved.crew_date ?? '')
-    || (needsEquipment && equipmentDate !== (saved.crane_date ?? '')) || notes.trim() !== (saved.notes ?? '')
+  const finalized = saved?.finalized && saved.mos_ready && saved.roster_version === site.crew_handoff?.revision;
+  const isoMaterialDate = toIsoDate(materialDate);
+  const isoCrewDate = toIsoDate(crewDate);
+  const isoEquipmentDate = needsEquipment ? toIsoDate(equipmentDate) : null;
+  const invalidDates = (!isoMaterialDate && !!materialDate.trim()) || (!isoCrewDate && !!crewDate.trim())
+    || (needsEquipment && !isoEquipmentDate && !!equipmentDate.trim());
+  const changed = !saved || isoMaterialDate !== (saved.material_date ?? null) || isoCrewDate !== (saved.crew_date ?? null)
+    || (needsEquipment && isoEquipmentDate !== (saved.crane_date ?? null)) || notes.trim() !== (saved.notes ?? '')
     || (mosReady === 'YES') !== !!saved.mos_ready || saved.equipment_method !== method;
 
   const save = async (final: boolean) => {
@@ -998,9 +903,9 @@ function AvailabilityCard({ site, reload }: { site: SiteSchedule; reload: (silen
     setError(null);
     try {
       await api.post(`/scheduling/sites/${site.site_id}/plan`, {
-        mos_ready: mosReady === 'YES', material_date: materialDate || null, crew_date: crewDate || null,
-        crane_date: needsEquipment ? equipmentDate || null : null, notes: notes.trim() || null, finalized: final,
-        scope_run_id: site.crew?.scope_run_id,
+        mos_ready: mosReady === 'YES', material_date: isoMaterialDate, crew_date: isoCrewDate,
+        crane_date: isoEquipmentDate, notes: notes.trim() || null, finalized: final,
+        revision: site.crew_handoff?.revision,
       });
       await reload(true);
     } catch (e) {
@@ -1012,16 +917,11 @@ function AvailabilityCard({ site, reload }: { site: SiteSchedule; reload: (silen
 
   return (
     <Card style={{ gap: space(3) }}>
-      <View>
-        <Text accessibilityRole="header" style={{ fontSize: 16, fontWeight: '700', color: colors.text }}>Availability Calendar</Text>
-        <Muted>{`Rigging Class ${site.rigging_class} · ${method.replaceAll('_', ' ')}`}</Muted>
-      </View>
-      <Badge text={finalized ? 'Availability finalized' : 'Availability pending finalization'} color={finalized ? colors.ok : colors.warn}
-        style={{ alignSelf: 'flex-start' }} />
-      {saved?.finalized && !finalized ? <Muted>The access method changed. Review equipment availability and finalize the dates again.</Muted> : null}
+      <Text accessibilityRole="header" style={{ fontSize: 16, fontWeight: '700', color: colors.text }}>Propose work dates</Text>
+      {!finalized ? <Badge text="Availability not sent" color={colors.warn} style={{ alignSelf: 'flex-start' }} /> : null}
       <View style={{ gap: space(1) }}>
-        <Muted>Material On Site (MOS)</Muted>
-        <View accessibilityRole="radiogroup" accessibilityLabel="Material On Site (MOS)"
+        <Text style={[requestStyles.itemTitle, { color: tint.info.fg }]}>Required materials</Text>
+        <View accessibilityRole="radiogroup" accessibilityLabel="Required materials"
           style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space(1.5), paddingVertical: space(1) }}>
           {([{ key: 'YES', label: 'On site' }, { key: 'NO', label: 'Pending delivery' }] as const).map(({ key, label }) => {
             const selected = mosReady === key;
@@ -1037,7 +937,7 @@ function AvailabilityCard({ site, reload }: { site: SiteSchedule; reload: (silen
         </View>
       </View>
       <Row style={{ flexWrap: 'wrap', gap: space(3) }}>
-        <CalendarDateInput label="Material Available / MOS Date" value={materialDate} onChange={setMaterialDate} />
+        <CalendarDateInput label="Actual Material Arrival Date" value={materialDate} onChange={setMaterialDate} />
         <CalendarDateInput label="Crew Available Date" value={crewDate} onChange={setCrewDate} />
         {needsEquipment ? <CalendarDateInput label="Equipment Available Date" value={equipmentDate} onChange={setEquipmentDate} /> : null}
       </Row>
@@ -1045,38 +945,53 @@ function AvailabilityCard({ site, reload }: { site: SiteSchedule; reload: (silen
         accessibilityLabel="Availability notes" placeholder="Availability notes (optional)" />
       {error ? <ErrorView error={error} /> : null}
       <Row style={{ flexWrap: 'wrap', gap: space(2), justifyContent: 'flex-end' }}>
-        <Button small kind="secondary" title={busy === 'draft' ? 'Saving…' : 'Save Draft'} disabled={!!busy || !changed} onPress={() => save(false)} />
-        <Button small icon="check-circle" title={busy === 'final' ? 'Finalizing…' : 'Finalize Availability'}
-          disabled={!!busy || !materialDate || !crewDate || (needsEquipment && !equipmentDate) || (!!finalized && !changed)}
+        {!finalized ? <Button small kind="secondary" title={busy === 'draft' ? 'Saving…' : 'Save Draft'}
+          disabled={!!busy || invalidDates || !changed} onPress={() => save(false)} /> : null}
+        <Button small icon="send" title={busy === 'final' ? 'Sending…' : 'Send availability to Scoper'}
+          disabled={!!busy || mosReady !== 'YES' || !isoMaterialDate || !isoCrewDate || (needsEquipment && !isoEquipmentDate) || (!!finalized && !changed)}
           onPress={() => save(true)} />
       </Row>
-      {finalized ? (
-        <Muted>{site.handoff_version && site.crew?.work_plan?.costs
-          ? 'Sent to Admin for review.' : 'Finalize Crew & Work Plan to send the submission to Admin.'}</Muted>
-      ) : null}
     </Card>
   );
 }
 
-function CrewQualificationRow({ member, documents, siteId, startDate, workEndDate, isAdmin, canUpload, reload }: {
+const certificateFeedbackLabels: Record<CertificateFeedback['status'], string> = {
+  CORRECTION_REQUESTED: 'Waiting for corrected certificate',
+  RESUBMITTED: 'Corrected certificate received',
+  REPLACEMENT_REQUESTED: 'Waiting for replacement',
+  REPLACEMENT_PROPOSED: 'Replacement proposed',
+};
+
+function CrewQualificationRow({ member, documents, siteId, crewVersion, startDate, workEndDate, canVerify, canUpload, provider, detailsOnly, reload }: {
   member: CrewMember;
-  documents: PermitItem[];
+  documents: SchedulingDocument[];
   siteId: string;
-  startDate: string;
+  crewVersion?: string | null;
+  startDate?: string | null;
   workEndDate?: string | null;
-  isAdmin: boolean;
+  canVerify: boolean;
   canUpload: boolean;
+  provider: boolean;
+  detailsOnly?: boolean;
   reload: () => Promise<void>;
 }) {
   const verified = member.qualification;
   const [qualifications, setQualifications] = useState(verified?.qualifications ?? '');
-  const [validFrom, setValidFrom] = useState(verified?.valid_from ?? '');
-  const [validThrough, setValidThrough] = useState(verified?.valid_through ?? '');
+  const [validFrom, setValidFrom] = useState(formatDate(verified?.valid_from) ?? '');
+  const [validThrough, setValidThrough] = useState(formatDate(verified?.valid_through) ?? '');
   const [nonExpiring, setNonExpiring] = useState(!!verified?.non_expiring);
   const [editing, setEditing] = useState(false);
-  const [busy, setBusy] = useState<'upload' | 'verify' | null>(null);
+  const [changeDocument, setChangeDocument] = useState<SchedulingDocument | null>(null);
+  const [changeAction, setChangeAction] = useState<CertificateChangeAction>('CORRECT_CERTIFICATE');
+  const [changeReason, setChangeReason] = useState('');
+  const [busy, setBusy] = useState<'upload' | 'verify' | 'change' | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const path = `/scheduling/sites/${siteId}`;
+  const isoValidFrom = toIsoDate(validFrom);
+  const isoValidThrough = toIsoDate(validThrough);
+  const feedback = member.certificate_feedback;
+  const replacement = feedback?.certificate_change.action === 'REPLACE_MEMBER';
+  const canReview = canVerify && documents.length > 0 && (!feedback || feedback.status === 'RESUBMITTED');
 
   const upload = async () => {
     setBusy('upload');
@@ -1084,7 +999,8 @@ function CrewQualificationRow({ member, documents, siteId, startDate, workEndDat
     try {
       const form = await pickSchedulingDocument();
       if (!form) return;
-      form.append('start_date', startDate);
+      if (crewVersion) form.append('crew_version', crewVersion);
+      if (startDate) form.append('start_date', startDate);
       form.append('crew_member_id', member.id);
       await api.upload(`${path}/permits`, form);
       await reload();
@@ -1100,9 +1016,29 @@ function CrewQualificationRow({ member, documents, siteId, startDate, workEndDat
     setError(null);
     try {
       await api.post(`${path}/crew-qualifications/${member.id}`, {
-        start_date: startDate, work_end_date: workEndDate, qualifications: qualifications.trim(),
-        valid_from: validFrom.trim() || null, valid_through: nonExpiring ? null : validThrough.trim(), non_expiring: nonExpiring,
+        crew_version: crewVersion, start_date: startDate, work_end_date: workEndDate, qualifications: qualifications.trim(),
+        document_ids: documents.flatMap((document) => document.document_id
+          && !feedback?.returned_document_ids.includes(document.document_id) ? [document.document_id] : []),
+        valid_from: isoValidFrom, valid_through: nonExpiring ? null : isoValidThrough, non_expiring: nonExpiring,
       });
+      setEditing(false);
+      await reload();
+    } catch (e) {
+      setError(e as ApiError);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const requestChanges = async () => {
+    if (busy || !crewVersion || !changeDocument?.document_id || !changeReason.trim()) return;
+    setBusy('change');
+    setError(null);
+    try {
+      await api.post(`${path}/crew-qualifications/${member.id}/request-changes`, {
+        crew_version: crewVersion, document_id: changeDocument.document_id, action: changeAction, reason: changeReason.trim(),
+      });
+      setChangeDocument(null);
       setEditing(false);
       await reload();
     } catch (e) {
@@ -1114,24 +1050,39 @@ function CrewQualificationRow({ member, documents, siteId, startDate, workEndDat
 
   return (
     <View style={{ gap: space(2), padding: space(3), borderWidth: 1, borderColor: colors.border, borderRadius: radius.md }}>
-      <Row style={{ justifyContent: 'space-between', gap: space(2), flexWrap: 'wrap' }}>
+      {!detailsOnly ? <Row style={{ justifyContent: 'space-between', gap: space(2), flexWrap: 'wrap' }}>
         <View>
           <Text style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}>{member.name}</Text>
           <Muted>{member.role}</Muted>
         </View>
-        <Badge text={verified ? 'Verified' : 'Pending verification'} color={verified ? colors.ok : colors.warn} />
-      </Row>
-      {documents.length ? <SchedulingDocumentList documents={documents} /> : <Muted>No qualification evidence uploaded.</Muted>}
-      {canUpload ? <Button small kind="secondary" icon="upload" title={busy === 'upload' ? 'Uploading…' : 'Upload Qualification Evidence'}
+        <Badge text={verified ? 'Verified' : member.qualification_window_mismatch ? 'Does not cover work dates'
+          : feedback ? certificateFeedbackLabels[feedback.status] : 'Pending verification'}
+          color={verified ? colors.ok : colors.warn} />
+      </Row> : null}
+      {documents.length ? <SchedulingDocumentList documents={documents} certificate returnedIds={feedback?.returned_document_ids}
+        onRequestChanges={canVerify && crewVersion && !busy ? (document) => {
+          setError(null);
+          setChangeReason('');
+          setChangeAction('CORRECT_CERTIFICATE');
+          setChangeDocument(document);
+        } : undefined} /> : <Muted>No qualification evidence uploaded.</Muted>}
+      {feedback ? (replacement ? (
+        <CrewConversationThread key={feedback.id} request={feedback} canReply={provider} replacement reload={reload} />
+      ) : <Muted>{feedback.message}</Muted>) : null}
+      {canUpload ? <Button small kind="secondary" icon="upload" title={busy === 'upload' ? 'Uploading…' : 'Upload certificate'}
         style={{ alignSelf: 'flex-start' }} disabled={!!busy} onPress={upload} /> : null}
       {verified && !editing ? (
         <>
-          <Muted>{`${verified.qualifications} · ${verified.non_expiring ? 'No expiry' : `Valid through ${verified.valid_through}`}`}</Muted>
-          {isAdmin ? <Button small kind="secondary" title="Update Verification" style={{ alignSelf: 'flex-start' }}
+          <Muted>{`${verified.qualifications} · ${verified.non_expiring ? 'No expiry' : `Valid through ${formatDate(verified.valid_through) ?? '—'}`}`}</Muted>
+          {canReview ? <Button small kind="secondary" title="Update Verification" style={{ alignSelf: 'flex-start' }}
             disabled={!!busy} onPress={() => setEditing(true)} /> : null}
         </>
       ) : null}
-      {isAdmin && (!verified || editing) && documents.length > 0 ? (
+      {canReview && !verified && !editing ? (
+        <Button small icon="check-circle" title="Verify certificate" style={{ alignSelf: 'flex-start' }}
+          disabled={!!busy} onPress={() => { setError(null); setEditing(true); }} />
+      ) : null}
+      {canReview && editing ? (
         <>
           <TextInput style={s.input} value={qualifications} onChangeText={setQualifications} maxLength={400}
             placeholder="Verified certificates or qualifications for this role" accessibilityLabel={`Qualifications for ${member.name}`} />
@@ -1144,31 +1095,71 @@ function CrewQualificationRow({ member, documents, siteId, startDate, workEndDat
             <Icon name={nonExpiring ? 'check-square' : 'square'} size={15} color={colors.accent} />
             <Muted>Qualifications have no expiry date</Muted>
           </Pressable>
-          <Button small icon="check-circle" title={busy === 'verify' ? 'Verifying…' : 'Verify Qualifications'} style={{ alignSelf: 'flex-start' }}
-            disabled={!!busy || !workEndDate || !qualifications.trim() || (!nonExpiring && !validThrough.trim())} onPress={verify} />
+          <Row>
+            <Button small icon="check-circle" title={busy === 'verify' ? 'Verifying…' : 'Verify Qualifications'}
+              disabled={!!busy || !qualifications.trim() || (!!validFrom.trim() && !isoValidFrom)
+                || (!nonExpiring && !isoValidThrough)} onPress={verify} />
+            <Button small kind="secondary" title="Cancel" disabled={!!busy} onPress={() => {
+              setError(null);
+              setEditing(false);
+            }} />
+          </Row>
         </>
       ) : null}
-      {error ? <ErrorView error={error} /> : null}
+      {!changeDocument && error ? <ErrorView error={error} /> : null}
+      {changeDocument ? <Dialog open title={`Request changes for ${member.name}`}
+        onClose={() => { if (!busy) setChangeDocument(null); }}
+        footer={<>
+          <Button small kind="secondary" title="Cancel" disabled={!!busy} onPress={() => setChangeDocument(null)} />
+          <Button small icon="send" title={busy === 'change' ? 'Sending…' : 'Send to CX SP'}
+            disabled={!!busy || !changeReason.trim()} onPress={requestChanges} />
+        </>}>
+        <View style={{ gap: space(3) }}>
+          <Muted>{changeDocument.name}</Muted>
+          <Chips value={changeAction} onChange={setChangeAction} options={[
+            { key: 'CORRECT_CERTIFICATE', label: 'Correct certificate' },
+            { key: 'REPLACE_MEMBER', label: 'Replace crew member' },
+          ]} />
+          <TextInput style={[s.input, certificateStyles.message]} value={changeReason} onChangeText={setChangeReason}
+            multiline maxLength={400} editable={!busy} placeholder="Explain what needs to change" accessibilityLabel="Reason for changes" />
+          {error ? <ErrorView error={error} /> : null}
+        </View>
+      </Dialog> : null}
     </View>
   );
 }
 
-function CrewQualificationsCard({ site, isAdmin, reload }: { site: SiteSchedule; isAdmin: boolean; reload: () => Promise<void> }) {
+function CertificateRequestForm({ siteId, crewVersion, members, requestedIds, receivedIds, renderVerifiedDetails, reload }: {
+  siteId: string; crewVersion?: string | null; members: CrewMember[];
+  requestedIds: Set<string>; receivedIds: Set<string>;
+  renderVerifiedDetails: (member: CrewMember) => React.ReactNode; reload: () => Promise<void>;
+}) {
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
-  const startDate = site.admin_decision?.start_date;
-  const endDate = site.admin_decision?.work_end_date;
-  const members = site.crew?.finalized ? site.crew.members : [];
-  const requested = site.qualification_request;
-  const verifiedCount = members.filter((member) => member.qualification).length;
+  const [justRequested, setJustRequested] = useState<Set<string>>(() => new Set());
+  const [expandedMember, setExpandedMember] = useState<string | null>(null);
+  const requested = new Set([...requestedIds, ...justRequested]);
+  const availableMembers = members.filter((member) => !requested.has(member.id) && !member.qualification);
+  const selectedIds = availableMembers.filter((member) => selected.has(member.id)).map((member) => member.id);
+  const allSelected = availableMembers.length > 0 && selectedIds.length === availableMembers.length;
+  const requestedMembers = members.filter((member) => requested.has(member.id));
+  const requestedCount = requestedMembers.length;
+  const awaitingCount = requestedMembers.filter((member) => !receivedIds.has(member.id) && !member.qualification).length;
 
-  const request = async () => {
+  const send = async () => {
+    if (busy || !selectedIds.length) return;
     setBusy(true);
     setError(null);
     try {
-      await api.post(`/scheduling/sites/${site.site_id}/request`, {
-        key: 'CREW_QUALIFICATIONS', keys: ['CREW_QUALIFICATIONS'], to_role: 'CX_SP', start_date: startDate,
+      await api.post(`/scheduling/sites/${siteId}/request`, {
+        key: 'CREW_QUALIFICATIONS', keys: ['CREW_QUALIFICATIONS'], to_role: 'CX_SP', crew_version: crewVersion,
+        crew_member_ids: selectedIds, message: message.trim(),
       });
+      setJustRequested((previous) => new Set([...previous, ...selectedIds]));
+      setSelected(new Set());
+      setMessage('');
       await reload();
     } catch (e) {
       setError(e as ApiError);
@@ -1177,92 +1168,204 @@ function CrewQualificationsCard({ site, isAdmin, reload }: { site: SiteSchedule;
     }
   };
 
-  if (!isAdmin && !requested) return null;
-  return (
-    <Card style={{ gap: space(3) }}>
-      <View style={{ gap: space(1) }}>
-        <Text accessibilityRole="header" style={{ color: colors.text, fontSize: 15, fontWeight: '700' }}>Crew Qualification Verification</Text>
-        <Muted>{startDate
-          ? 'Review evidence for each assigned role across the full work window. Verify any replacement crew member before work begins.'
-          : 'Save the work start date to begin collecting crew qualification evidence.'}</Muted>
-        {startDate ? <Muted>{`Rigging Class ${site.rigging_class} · Work window ${startDate}${endDate ? ` to ${endDate}` : ''}`}</Muted> : null}
-      </View>
-      {startDate && members.length ? (
-        <>
-          <Row style={{ gap: space(2), flexWrap: 'wrap' }}>
-            <Badge text={`${verifiedCount} of ${members.length} verified`} color={verifiedCount === members.length ? colors.ok : colors.warn} />
-            {requested ? <Muted>{`Requested ${when(requested.at)}`}</Muted> : null}
-            {isAdmin && !requested && verifiedCount < members.length ? (
-              <Button small kind="secondary" icon="send" title={busy ? 'Sending…' : 'Request Documents from CX SP'} disabled={busy} onPress={request} />
-            ) : null}
-          </Row>
-          {isAdmin && !endDate ? <Muted>Save the work end date to verify that qualifications cover the full work window.</Muted> : null}
-          {members.map((member) => (
-            <CrewQualificationRow key={`${member.id}:${startDate}:${endDate ?? ''}`} member={member} siteId={site.site_id}
-              startDate={startDate} workEndDate={endDate} isAdmin={isAdmin} canUpload={isAdmin || !!requested} reload={reload}
-              documents={(site.permits ?? []).filter((document) => document.crew_member_id === member.id && document.start_date === startDate)} />
-          ))}
-        </>
-      ) : startDate ? <Muted>A finalized crew roster is required.</Muted> : null}
-      {error ? <ErrorView error={error} /> : null}
-    </Card>
-  );
+  return <View style={{ gap: space(3) }}>
+    {requestedCount > 0 ? <Banner kind={awaitingCount ? 'info' : 'ok'}
+      title={awaitingCount ? 'Request sent · Waiting for certificates' : 'Certificates received'}>
+      {`Certificates received for ${requestedCount - awaitingCount} of ${requestedCount} requested crew members.`}
+    </Banner> : null}
+    {availableMembers.length ? <Row style={{ justifyContent: 'space-between' }}>
+      <Muted>{`${selectedIds.length} of ${availableMembers.length} selected`}</Muted>
+      <Button small kind="secondary" disabled={busy} title={allSelected ? 'Clear selection' : 'Select all'}
+        onPress={() => setSelected(new Set(allSelected ? [] : availableMembers.map((member) => member.id)))} />
+    </Row> : null}
+    <View style={certificateStyles.selection}>
+      {members.map((member) => {
+        const details = <View style={certificateStyles.member}>
+          <Text style={requestStyles.itemTitle}>{member.name}</Text>
+          <Muted>{member.role}</Muted>
+        </View>;
+        if (member.qualification) {
+          const expanded = expandedMember === member.id;
+          return <View key={member.id} style={{ gap: space(1.5) }}>
+            <View style={certificateStyles.choice}>
+              <Icon name="check-circle" size={17} color={colors.ok} />
+              {details}
+              <Badge text="Verified" color={colors.ok} />
+              <Button small kind="ghost" title={expanded ? 'Hide details' : 'View details'} iconRight={expanded ? 'chevron-up' : 'chevron-down'}
+                onPress={() => setExpandedMember(expanded ? null : member.id)} />
+            </View>
+            {expanded ? renderVerifiedDetails(member) : null}
+          </View>;
+        }
+        if (requested.has(member.id)) {
+          const received = receivedIds.has(member.id);
+          return <View key={member.id} style={certificateStyles.choice}>
+            <Icon name={received ? 'check-circle' : 'clock'} size={17} color={received ? colors.ok : colors.muted} />
+            {details}
+            <Badge text={received ? 'Received' : 'Awaiting certificates'} color={received ? colors.ok : colors.info} />
+          </View>;
+        }
+        const checked = selected.has(member.id);
+        return <Pressable key={member.id} accessibilityRole="checkbox" accessibilityLabel={`${member.name}, ${member.role}`}
+          accessibilityState={{ checked, disabled: busy }} disabled={busy}
+          onPress={() => {
+            setSelected((previous) => {
+              const next = new Set(previous);
+              if (next.has(member.id)) next.delete(member.id);
+              else next.add(member.id);
+              return next;
+            });
+          }}
+          style={({ pressed }) => [certificateStyles.choice, checked && certificateStyles.checked, pressed && { opacity: 0.8 }]}>
+          <Icon name={checked ? 'check-square' : 'square'} size={17} color={checked ? colors.accent : colors.muted} />
+          {details}
+        </Pressable>;
+      })}
+    </View>
+    {availableMembers.length ? <TextInput style={[s.input, certificateStyles.message]} value={message} onChangeText={setMessage} multiline
+      maxLength={500} editable={!busy} accessibilityLabel="Certificate request message" placeholder="Message for CX SP (optional)" /> : null}
+    {error ? <ErrorView error={error} /> : null}
+    {availableMembers.length ? <Row style={{ justifyContent: 'flex-end' }}>
+      <Button small icon="send" title={busy ? 'Sending…' : 'Send certificate request'} disabled={busy || !selectedIds.length} onPress={send} />
+    </Row> : null}
+  </View>;
 }
 
-function ProviderRequest({ siteId, item, latestReply, reload }: {
-  siteId: string;
-  item: ReqItem;
-  latestReply?: CxspReply;
-  reload: () => Promise<void>;
-}) {
-  const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState<ApiError | null>(null);
+type CertificateTab = 'message' | 'upload';
 
-  const reply = async () => {
-    if (!draft.trim() || sending) return;
-    setSending(true);
+function CertificateSendFooter({ siteId, crewVersion, documents, reload }: {
+  siteId: string; crewVersion?: string | null; documents: PermitItem[]; reload: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  const pending = documents.filter((document) => !document.sent_at).length;
+  const sent = documents.length - pending;
+
+  const send = async () => {
+    if (!pending || !crewVersion || busy) return;
+    setBusy(true);
     setError(null);
-    setSaved(false);
     try {
-      await api.post(`/scheduling/sites/${siteId}/reply`, { key: item.key, label: item.label, message: draft.trim() });
-      setDraft('');
-      setSaved(true);
+      await api.post(`/scheduling/sites/${siteId}/send-certificates`, { crew_version: crewVersion });
       await reload();
     } catch (e) {
       setError(e as ApiError);
     } finally {
-      setSending(false);
+      setBusy(false);
     }
   };
 
+  return <View style={certificateStyles.sendFooter}>
+    {error ? <ErrorView error={error} /> : null}
+    <Row style={{ justifyContent: 'space-between' }}>
+      <Row>
+        {pending ? <Muted>{`${pending} certificate${pending === 1 ? '' : 's'} ready to send`}</Muted> : null}
+        {sent ? <Badge text={`${sent} sent to Project Manager`} color={colors.ok} /> : null}
+      </Row>
+      <Button icon="send" title={busy ? 'Sending certificates…' : 'Send certificates to Project Manager'}
+        disabled={busy || !pending || !crewVersion} onPress={send} />
+    </Row>
+  </View>;
+}
+
+function CrewQualificationsCard({ site, canVerify, reload }: {
+  site: SiteSchedule; canVerify: boolean; reload: () => Promise<void>;
+}) {
+  const [tab, setTab] = useState<CertificateTab>('upload');
+  const startDate = site.admin_decision?.start_date;
+  const endDate = site.admin_decision?.work_end_date;
+  const crewVersion = site.crew?.version;
+  const members = site.crew?.finalized
+    ? [...site.crew.members].sort((first, second) => compareCrewRoles(first.role, second.role)) : [];
+  const requested = site.qualification_request;
+  const provider = !canVerify;
+  if (!members.length || (provider && !requested && !members.some((member) => member.certificate_feedback))) return null;
+  const requestedIds = new Set(requested ? requested.crew_member_ids ?? members.map((member) => member.id) : []);
+  const receivedIds = new Set(requested?.received_member_ids ?? []);
+  const latestIds = new Set(requested?.requested_member_ids ?? requestedIds);
+  const visibleMembers = provider ? members.filter((member) => requestedIds.has(member.id) || member.certificate_feedback) : members;
+  const uploadIds = new Set(visibleMembers.filter((member) => member.certificate_feedback?.certificate_change.action !== 'REPLACE_MEMBER')
+    .map((member) => member.id));
+  const verifiedCount = visibleMembers.filter((member) => member.qualification).length;
+  const documentsFor = (member: CrewMember) => crewMemberDocuments(member, site.permits);
+  const membersToReview = canVerify ? visibleMembers.filter((member) => !member.qualification && documentsFor(member).length > 0)
+    : visibleMembers;
+  const showMembers = membersToReview.length > 0 && (!provider || tab === 'upload');
+  const renderMember = (member: CrewMember, detailsOnly = false) => (
+    <CrewQualificationRow key={`${member.id}:${startDate ?? ''}:${endDate ?? ''}:${member.certificate_feedback?.id ?? ''}`}
+      member={member} siteId={site.site_id} crewVersion={crewVersion} startDate={startDate} workEndDate={endDate}
+      canVerify={canVerify} canUpload={provider && uploadIds.has(member.id)} provider={provider}
+      detailsOnly={detailsOnly} reload={reload} documents={documentsFor(member)} />
+  );
+  const verificationCount = <Badge text={`${verifiedCount} of ${visibleMembers.length} verified`}
+    color={verifiedCount === visibleMembers.length ? colors.ok : colors.warn} />;
   return (
-    <View style={{ padding: space(3), borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceAlt, gap: space(2) }}>
-      <Row style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: space(2) }}>
-        <Text style={{ fontSize: 13.5, fontWeight: '700', color: colors.text }}>{item.label}</Text>
-        {item.requested ? <Badge text={`Requested ${when(item.requested.at)}`} color={colors.warn} dot /> : null}
-      </Row>
-      <Muted>{item.requested?.message || item.description}</Muted>
-      {latestReply ? <Muted>{`Your reply (${when(latestReply.replied_at)}): ${latestReply.message}`}</Muted> : null}
-      {saved ? <Text style={{ fontSize: 12, color: colors.ok }}>Reply sent to Admin.</Text> : null}
-      {error ? <ErrorView error={error} /> : null}
-      <Row style={{ gap: space(2), flexWrap: 'wrap' }}>
-        <TextInput style={[s.input, { flex: 1, minWidth: 200, backgroundColor: colors.surface }]} value={draft}
-          accessibilityLabel={`Reply about ${item.label}`} placeholder="Reply to Admin" onChangeText={setDraft} />
-        <Button small icon="send" title={sending ? 'Sending…' : 'Reply to Admin'} disabled={sending || !draft.trim()} onPress={reply} />
-      </Row>
-    </View>
+    <Card style={{ gap: space(3) }}>
+      <View style={{ gap: space(1) }}>
+        <Text accessibilityRole="header" style={{ color: colors.text, fontSize: 15, fontWeight: '700' }}>
+          {provider ? 'Crew Certificates' : 'Certificates'}
+        </Text>
+        {canVerify && members.some((member) => !requestedIds.has(member.id) && !member.qualification) ? (
+          <Muted>Select the crew members whose certificates you need from CX SP.</Muted>
+        ) : null}
+        {startDate ? <Muted>{`Rigging Class ${site.rigging_class} · Work window ${formatDate(startDate) ?? '—'}${endDate ? ` to ${formatDate(endDate) ?? '—'}` : ''}`}</Muted> : null}
+      </View>
+      {provider && requested ? <SegmentedTabs<CertificateTab> value={tab} onChange={setTab} tabs={[
+        { key: 'upload', label: 'Upload certificates', icon: 'upload' },
+        { key: 'message', label: 'Request message', icon: 'message-square' },
+      ]} /> : null}
+      {canVerify ? <>
+        {verificationCount}
+        <CertificateRequestForm siteId={site.site_id} crewVersion={crewVersion}
+          members={members} requestedIds={requestedIds} receivedIds={receivedIds}
+          renderVerifiedDetails={(member) => renderMember(member, true)} reload={reload} />
+      </> : null}
+      {provider && tab === 'message' && requested ? <View style={certificateStyles.requestMessage}>
+        <Text style={requestStyles.itemTitle}>Request from Project Manager</Text>
+        {requested.at ? <Muted>{when(requested.at)}</Muted> : null}
+        {requested.message ? <Text style={{ color: colors.text }}>{requested.message}</Text> : null}
+        <Muted>{visibleMembers.filter((member) => latestIds.has(member.id)).map((member) => member.name).join(' · ')}</Muted>
+      </View> : null}
+      {showMembers ? <>
+        {canVerify ? <Text accessibilityRole="header" style={requestStyles.sectionTitle}>Received certificates</Text> : null}
+        {!canVerify ? verificationCount : null}
+        {membersToReview.map((member) => renderMember(member))}
+        {provider && uploadIds.size ? <CertificateSendFooter siteId={site.site_id} crewVersion={crewVersion}
+          documents={(site.permits ?? []).filter((document) => document.crew_member_id && uploadIds.has(document.crew_member_id))}
+          reload={reload} /> : null}
+      </> : null}
+    </Card>
   );
 }
+
+const certificateStyles = StyleSheet.create({
+  documentRow: {
+    flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space(2), padding: space(2.5),
+    borderRadius: radius.md, borderWidth: 1, borderColor: colors.border,
+  },
+  selection: { gap: space(1.5) },
+  choice: {
+    flexDirection: 'row', alignItems: 'center', gap: space(3), padding: space(3),
+    borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface,
+  },
+  checked: { backgroundColor: tint.info.bg, borderColor: tint.info.line },
+  member: { flex: 1, minWidth: 0, gap: space(0.5) },
+  message: { minHeight: 72, paddingVertical: space(2), textAlignVertical: 'top' },
+  requestMessage: { gap: space(1.5), padding: space(3), borderRadius: radius.md, backgroundColor: colors.surfaceAlt },
+  sendFooter: { gap: space(2), paddingTop: space(3), borderTopWidth: 1, borderTopColor: colors.border },
+});
 
 export default function SchedulingScreen() {
   const { user, can } = useAuth();
   const isSp = user?.role === 'CX_SP';
   const isAdmin = user?.role === 'ADMIN';
-  const { siteId } = useLocalSearchParams<{ siteId?: string | string[] }>();
+  const isPm = user?.role === 'PROJECT_MANAGER';
+  const role = isAdmin ? 'ADMIN' : isSp ? 'CX_SP' : isPm ? 'PROJECT_MANAGER' : 'SCOPER';
+  const { siteId, conversation, certificates } = useLocalSearchParams<{
+    siteId?: string | string[]; conversation?: string; certificates?: string;
+  }>();
   const linkedSiteId = typeof siteId === 'string' ? siteId.trim().toUpperCase() || undefined : undefined;
-  const allowed = can('ADMIN', 'SCOPER', 'CX_SP');
+  const allowed = can('ADMIN', 'SCOPER', 'CX_SP', 'PROJECT_MANAGER');
   const sites = useApi<ProviderSiteSummary[]>(allowed ? '/sites?summary=true' : null);
   const schedules = useApi<SiteSchedule[]>(allowed && linkedSiteId ? '/scheduling/sites' : null, {
     pollMs: 15_000,
@@ -1271,17 +1374,17 @@ export default function SchedulingScreen() {
   const active = schedules.data?.find((schedule) => schedule.site_id === linkedSiteId);
   const showSitePicker = !linkedSiteId || (schedules.data != null && !active);
   const siteSummary = sites.data?.find((site) => site.SITE_ID === active?.site_id);
-  const intakeSiteId = isSp && !active?.scheduling_intake ? active?.site_id : undefined;
-  const reloadSchedules = schedules.reload;
-
-  useEffect(() => {
-    if (!intakeSiteId) return;
-    let current = true;
-    void api.post(`/scheduling/sites/${intakeSiteId}/ready`, {}).then(() => {
-      if (current) void reloadSchedules(true);
-    }).catch(() => undefined);
-    return () => { current = false; };
-  }, [intakeSiteId, reloadSchedules]);
+  const handoff = active?.crew_handoff ?? {};
+  const timelineConversation = active ? (
+    <TimelineConversation key={`${active.site_id}:${role}:${active.cx_sp ?? ''}:${conversation ?? ''}`}
+      siteId={active.site_id} role={role} provider={active.cx_sp} initialThread={conversation}
+      messages={handoff.messages ?? []} replyTo={handoff.reply_to_message_id} reload={schedules.reload} />
+  ) : null;
+  const openCertificates = certificates === '1';
+  const certificateCard = active?.crew?.finalized && (isPm || isSp) ? (
+    <CrewQualificationsCard key={`qualifications:${active.site_id}:${active.crew.version ?? ''}:${openCertificates}`}
+      site={active} canVerify={isPm} reload={schedules.reload} />
+  ) : null;
   const phases = active?.tasks.map((task) => ({
     ...task,
     duration_days: task.duration_days == null ? null : Math.ceil(task.duration_days),
@@ -1300,17 +1403,24 @@ export default function SchedulingScreen() {
   const holdDays = Math.ceil(active?.duration_breakdown?.sa_hold_days ?? 0);
   const estimatedWithHold = workingDays == null ? null : workingDays + holdDays;
   const sharedWorkingDays = confirmedWorkDays ?? finalizedWorkDays ?? estimatedWithHold;
-  const workingDaysLabel = confirmedWorkDays != null ? 'Confirmed working days'
-    : finalizedWorkDays != null ? 'Finalized work plan' : 'Total with structural hold';
   const ehsNotice = active?.ehs_alert === ROOFTOP_HOIST_NOTICE ? null : active?.ehs_alert;
   const providerRequirements = active?.requirements.filter((requirement) => requirement.responsible_role === 'CX_SP') ?? [];
+  const remainingScheduleChecks = active?.work_readiness_pending?.filter((check) => check !== 'Crew qualifications') ?? [];
+  const approvedDates = active?.admin_decision;
+  const approvedEnd = formatDate(approvedDates?.work_end_date);
+  const workDates = active && (role === 'SCOPER' || role === 'PROJECT_MANAGER') && !approvedDates?.start_date
+    && active.work_date_review?.status !== 'APPROVED'
+    && (active.work_date_review || (role === 'SCOPER' && active.cxsp_plan?.finalized)) ? (
+    <WorkDatesCard key={`work-dates:${active.site_id}:${active.handoff_version ?? ''}:${active.work_date_review?.id ?? ''}:${active.work_date_review?.status ?? ''}`}
+      site={active} role={role} workingDays={plannedWorkDays} reload={schedules.reload} />
+  ) : null;
 
   if (!allowed) {
     return (
       <View style={[s.screen, { alignItems: 'center', justifyContent: 'center', padding: space(8) }]}>
         <IconBadge name="lock" color={colors.muted} size={56} />
         <Text style={{ fontWeight: '800', fontSize: 18, color: colors.text, marginTop: space(3) }}>Restricted access</Text>
-        <Muted>Only Admin, Scoper, and CX Service Provider can access Scheduling.</Muted>
+        <Muted>Only Admin, Project Manager, Scoper, and CX Service Provider can access Scheduling.</Muted>
         <View style={{ marginTop: space(4) }}>
           <Button title="Go to Dashboard" onPress={() => router.replace('/(tabs)')} />
         </View>
@@ -1321,6 +1431,7 @@ export default function SchedulingScreen() {
   return (
     <ScrollView
       style={s.screen}
+      keyboardShouldPersistTaps="handled"
       contentContainerStyle={[s.content, { maxWidth: 1360, width: '100%', alignSelf: 'center', gap: space(4) }]}
       refreshControl={<RefreshControl refreshing={showSitePicker ? sites.loading : schedules.loading}
         onRefresh={showSitePicker ? sites.reload : schedules.reload} />}
@@ -1329,9 +1440,10 @@ export default function SchedulingScreen() {
         title="Timeline"
         subtitle={
           showSitePicker ? 'Select a site to open its Timeline.'
-            : isSp ? 'Plan the crew, confirm material and equipment availability, and upload supporting documents.'
-            : isAdmin ? 'Review CX SP submissions, confirm work dates, and request outstanding information.'
-              : 'Crew requirements, access and rigging, site readiness, and scheduling requests.'
+            : isSp ? 'Review rate offers, arrange the crew and submit availability.'
+            : isAdmin ? 'Track scheduling activity and message the team.'
+              : isPm ? 'Review the scope, send rate offers and finalize crews and budgets.'
+                : 'Review crew requirements and send the scope to the Project Manager.'
         }
         actions={linkedSiteId && !showSitePicker
           ? <Button small kind="secondary" icon="arrow-left" title="All sites" onPress={() => router.replace('/(tabs)/scheduling')} />
@@ -1362,14 +1474,24 @@ export default function SchedulingScreen() {
           <ProviderSiteCard site={siteSummary ?? {
             SITE_ID: active.site_id, SITE_NAME: active.site_name, STRUCTURE_TYPE: active.structure_type, HEIGHT_FT: active.height_ft,
           }} />
+          {approvedDates?.start_date ? (
+            <Banner kind="info" title={`Approved Work Start Date: ${formatDate(approvedDates.start_date) ?? '—'}`}>
+              {[approvedDates.note, active.work_date_review?.status === 'APPROVED' ? active.work_date_review.review_note : null,
+                approvedEnd && approvedDates.work_end_date !== approvedDates.start_date ? `Work end date: ${approvedEnd}` : null]
+                .filter(Boolean).join('\n')}
+            </Banner>
+          ) : null}
+
+          {isAdmin ? (
+            <SchedulingActivity key={active.site_id} history={handoff.history ?? []} scopeId={handoff.scope_id} />
+          ) : null}
+          {conversation ? timelineConversation : null}
+          {openCertificates ? certificateCard : null}
 
           <View style={{ flexDirection: 'row', gap: space(3), flexWrap: 'wrap', zIndex: Platform.OS === 'web' ? 2 : undefined }}>
             <Stat label="Maximum Crew on Site" value={active.crew?.peak_headcount == null ? 'Pending' : `${active.crew.peak_headcount} people`}
               icon="users" color={active.crew?.peak_headcount == null ? colors.warn : colors.accent} />
             <WorkingDaysStat days={sharedWorkingDays} />
-            <Stat label={active.crew?.confirmed_access_method ? 'Verified access' : 'Suggested access'}
-              value={active.crew?.confirmed_access_method ?? active.access_method} icon="tool" color={colors.info} />
-            <Stat label="Rigging class" value={`Class ${active.rigging_class}`} icon="shield" color={colors.info} />
             <Stat label="FBA gate" value={active.fba_ready ? 'Ready' : active.workflow_state || 'Pending'} icon="check-circle" color={active.fba_ready ? colors.ok : colors.warn} />
           </View>
 
@@ -1378,66 +1500,19 @@ export default function SchedulingScreen() {
               {`Current site state is ${active.workflow_state || 'ASSIGNED'}. Construction can be planned now, and executes once FBA is approved.`}
             </Banner>
           ) : null}
-          {!isAdmin && active.crew ? <CrewPlanCard key={`${active.site_id}:${active.crew.scope_run_id ?? ''}:${isSp ? 'editor' : active.crew.version ?? ''}:${active.access_method}`}
-            siteId={active.site_id} suggestedAccessMethod={active.access_method} crew={active.crew} canEdit={isSp} canFinalize={isSp}
-            plannedActivities={phases.flatMap((phase) => Array.from({ length: phase.duration_days ?? 0 }, () => phase.title))}
-            confirmedStart={confirmedStart} handoffVersion={active.handoff_version} reload={schedules.reload} /> : null}
-
+          {(role === 'SCOPER' || isAdmin) && active.crew ? (
+            <CrewRequirementsCard crew={active.crew} crewPermits={isAdmin ? active.permits ?? [] : undefined} />
+          ) : null}
+          <CrewHandoffCard key={`${active.site_id}:${role}:${handoff.revision ?? ''}`} siteId={active.site_id}
+            role={role} handoff={handoff} hasProvider={!!active.cx_sp} crewPlan={active.crew} plannedCraneDays={active.crane_days}
+            activities={phases.flatMap((phase) => Array.from({ length: phase.duration_days ?? 0 }, () => phase.title))}
+            reload={schedules.reload} />
+          {!openCertificates ? certificateCard : null}
           {ehsNotice ? (
             <Banner kind={active.sa_fail ? 'danger' : 'warn'} title="Site safety notice">{ehsNotice}</Banner>
           ) : null}
-          {active.admin_decision ? (
-            <Banner kind="info" title={`Work Start Date: ${active.admin_decision.start_date}`}>
-              {active.admin_decision.note}
-            </Banner>
-          ) : null}
-          {active.admin_decision && active.work_readiness_pending ? (
-            <Banner kind={active.work_readiness_pending.length ? 'warn' : 'ok'}
-              title={active.work_readiness_pending.length ? 'Scheduling Checks Pending' : 'Scheduling Checks Complete'}>
-              {active.work_readiness_pending.length ? active.work_readiness_pending.join(' · ') : 'The work dates and crew qualifications are confirmed.'}
-            </Banner>
-          ) : null}
-
-          {isSp ? (
+          {role === 'SCOPER' ? (
             <>
-              {active.submission_review?.decision === 'CHANGES_REQUESTED' ? (
-                <Banner kind="warn" title="Admin requested changes">{active.submission_review.note}</Banner>
-              ) : null}
-              {/* Admin Inquiries & Quick Reply to Admin */}
-              <Card style={{ gap: space(3) }}>
-                <View>
-                  <Text style={{ fontSize: 16, fontWeight: '700', color: colors.text }}>Inquiries & Quick Reply to Admin</Text>
-                  <Muted>Review requests from Admin / Scoper and send quick replies directly to Admin.</Muted>
-                </View>
-                {active.requirements.filter((item) => item.responsible_role === 'CX_SP').map((item) => (
-                  <ProviderRequest key={`${active.site_id}:${item.key}`} siteId={active.site_id} item={item} reload={schedules.reload}
-                    latestReply={(active.cxsp_replies ?? []).find((reply) => reply.key === item.key)} />
-                ))}
-              </Card>
-
-              <AvailabilityCard key={`availability:${active.site_id}:${active.cxsp_plan?.submitted_at ?? ''}`} site={active} reload={schedules.reload} />
-              <CrewQualificationsCard key={`${active.site_id}:qualifications`} site={active} isAdmin={false} reload={schedules.reload} />
-              <CrewConversationCard key={`information:${active.site_id}`} site={active} isAdmin={false} reload={schedules.reload} />
-            </>
-          ) : isAdmin ? (
-            <>
-              <ProviderSubmissionCard key={`submission:${active.site_id}:${active.handoff_version ?? ''}`} site={active} canReview reload={schedules.reload} />
-              {(active.submission_review?.decision === 'APPROVED' || active.admin_decision) ? (
-                <AdminStartDateCard key={`start-date:${active.site_id}:${active.admin_decision?.decided_at ?? ''}`} site={active}
-                  workingDays={plannedWorkDays} reload={schedules.reload} />
-              ) : null}
-              <CrewConversationCard key={`information:${active.site_id}`} site={active} isAdmin reload={schedules.reload} />
-              {active.admin_decision?.start_date ? (
-                <CrewQualificationsCard key={`${active.site_id}:qualifications`} site={active} isAdmin reload={schedules.reload} />
-              ) : null}
-            </>
-          ) : (
-            <>
-              {(active.cxsp_plan || (active.cxsp_replies ?? []).length > 0) ? (
-                <ProviderSubmissionCard key={`submission:${active.site_id}`} site={active} canReview={false} reload={schedules.reload} />
-              ) : null}
-
-              {/* Construction scope */}
               <Card style={{ gap: space(3) }}>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: space(2) }}>
                   <View>
@@ -1447,47 +1522,6 @@ export default function SchedulingScreen() {
                     </Muted>
                   </View>
                   {active.rule_id ? <Badge text={`${active.rule_id}: ${active.rule_description || active.access_method}`} color={colors.info} /> : null}
-                </View>
-              </Card>
-
-              {/* Work phases */}
-              <Card padded={false}>
-                <View style={{ padding: space(4), borderBottomWidth: 1, borderBottomColor: colors.border }}>
-                  <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text }}>Construction Schedule Phases</Text>
-                  <Muted>{active.duration_pending_reason ?? 'Each phase is rounded up to a full working day.'}</Muted>
-                </View>
-                {phases.map((t) => (
-                  <View key={t.phase} style={{ flexDirection: 'row', alignItems: 'center', gap: space(3), padding: space(3.5), borderBottomWidth: 1, borderBottomColor: colors.border }}>
-                    <View style={{ width: 28, height: 28, borderRadius: 14, backgroundColor: tint.info.bg, alignItems: 'center', justifyContent: 'center' }}>
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: colors.accent }}>{t.phase}</Text>
-                    </View>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={{ fontSize: 13.5, fontWeight: '600', color: colors.text }}>{t.title}</Text>
-                      <Muted>{t.detail}</Muted>
-                    </View>
-                    <Text style={{ fontSize: 13.5, fontWeight: '600', color: colors.text, textAlign: 'right' }}>
-                      {t.duration_days == null ? '—' : formatDays(t.duration_days)}
-                    </Text>
-                  </View>
-                ))}
-                <View style={{ padding: space(4), gap: space(1.5) }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: space(2) }}>
-                    <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text }}>Total estimated working days</Text>
-                    <Text style={{ fontSize: 15, fontWeight: '700', color: colors.accent }}>
-                      {workingDays == null ? 'Pending' : formatDays(workingDays)}
-                    </Text>
-                  </View>
-                  {holdDays > 0 ? <Muted>{`Structural hold allowance · ${formatDays(holdDays)}`}</Muted> : null}
-                  {sharedWorkingDays != null && (finalizedWorkDays != null || confirmedWorkDays != null || holdDays > 0) ? (
-                    <View style={{
-                      alignSelf: 'flex-start', paddingVertical: space(1.5), paddingHorizontal: space(2.5),
-                      backgroundColor: tint.info.bg, borderColor: tint.info.line, borderWidth: 1, borderRadius: radius.md,
-                    }}>
-                      <Text style={{ fontSize: 15, fontWeight: '700', color: tint.info.fg }}>
-                        {`${workingDaysLabel} · ${formatDays(sharedWorkingDays)}`}
-                      </Text>
-                    </View>
-                  ) : null}
                 </View>
               </Card>
 
@@ -1505,7 +1539,39 @@ export default function SchedulingScreen() {
                 </Card>
               ) : null}
             </>
-          )}
+          ) : null}
+          {role === 'SCOPER' && (active.cxsp_plan?.finalized || (active.cxsp_replies ?? []).length > 0) ? (
+            <ProviderSubmissionCard key={`submission:${active.site_id}`} site={active} canReview={false} reload={schedules.reload} />
+          ) : null}
+          {(isAdmin || isPm) && (active.cxsp_plan || active.handoff_version || (active.cxsp_replies ?? []).length > 0) ? (
+            <ProviderSubmissionCard key={`submission:${active.site_id}:${active.handoff_version ?? ''}`} site={active}
+              canReview={isPm && !handoff.scope} showCosts showBudgetBreakdown={!isPm || !active.crew?.finalized} showCrewDocuments={isAdmin}
+              reload={schedules.reload} />
+          ) : null}
+          {active.admin_decision && active.work_readiness_pending
+            && (remainingScheduleChecks.length > 0 || active.work_readiness_pending.length === 0) ? (
+            <Banner kind={remainingScheduleChecks.length ? 'warn' : 'ok'}
+              title={remainingScheduleChecks.length ? 'Scheduling Checks Pending' : 'Scheduling Checks Complete'}>
+              {remainingScheduleChecks.length ? remainingScheduleChecks.join(' · ') : 'The work dates and crew qualifications are confirmed.'}
+            </Banner>
+          ) : null}
+
+          {isSp ? (
+            <>
+              {handoff.roster && active.crew?.finalized && !active.admin_decision?.start_date ? <AvailabilityCard
+                key={`availability:${active.site_id}:${handoff.revision}:${active.cxsp_plan?.submitted_at ?? ''}`}
+                site={active} reload={schedules.reload} /> : null}
+              {active.submission_review?.decision === 'CHANGES_REQUESTED' ? (
+                <Banner kind="warn" title="Scheduling changes requested">{active.submission_review.note}</Banner>
+              ) : null}
+
+              <CrewConversationCard key={`information:${active.site_id}`} site={active} role="CX_SP" reload={schedules.reload} />
+            </>
+          ) : isAdmin || isPm ? (
+            <CrewConversationCard key={`information:${active.site_id}`} site={active} role={isPm ? 'PROJECT_MANAGER' : 'ADMIN'} reload={schedules.reload} />
+          ) : null}
+          {!conversation ? timelineConversation : null}
+          {workDates}
         </>
       ) : null}
 
@@ -1535,6 +1601,13 @@ const crewRoleStyles = StyleSheet.create({
     borderColor: colors.border,
     borderRadius: radius.md,
   },
+  documentPanel: { width: 420 },
+  memberDocuments: {
+    gap: space(1.5),
+    padding: space(2),
+    borderRadius: radius.sm,
+    backgroundColor: colors.surfaceAlt,
+  },
   member: {
     flexShrink: 1,
     paddingHorizontal: space(2),
@@ -1558,6 +1631,7 @@ const crewReviewStyles = StyleSheet.create({
   },
   name: {
     flex: 1,
+    minWidth: 0,
   },
   rate: {
     width: 92,

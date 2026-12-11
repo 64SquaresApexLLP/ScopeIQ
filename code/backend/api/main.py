@@ -54,7 +54,8 @@ def create_app() -> FastAPI:
         token = set_context(RunContext(correlation_id=cid, component="api"))
         t0 = time.perf_counter()
         try:
-            if payloads_enabled() and request.method in ("POST", "PATCH", "PUT"):
+            is_project_message = request.url.path.rstrip("/").endswith("/project-messages")
+            if payloads_enabled() and request.method in ("POST", "PATCH", "PUT") and not is_project_message:
                 body = await request.body()
                 if request.headers.get("content-type", "").startswith("application/json"):
                     log.debug("request %s %s body=%s", request.method, request.url.path, body[:2000].decode(errors="replace"))

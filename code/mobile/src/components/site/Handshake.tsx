@@ -4,7 +4,7 @@ import React, { useMemo, useState } from 'react';
 import { Linking, Pressable, Text, TextInput, View } from 'react-native';
 import { api, ApiError, authedUrl } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import { clean, money, roleLabel, SECTOR, when } from '../../lib/format';
+import { clean, formatDateTime, money, roleLabel, SECTOR, when } from '../../lib/format';
 import { BomChange, BomRevisionInfo, HandshakeSummary, Row as R, WorkflowAction } from '../../lib/types';
 import { mutateApi, useApi } from '../../lib/useApi';
 import { FilePreviewModal, FilePreviewTarget } from '../FilePreviewModal';
@@ -61,7 +61,7 @@ const act = (d: R) => String(d.ACTION ?? '').toUpperCase();
 const DELTA_TONE: Record<string, string> = { NEW: colors.ok, INSTALL: colors.ok, REMOVED: colors.danger, REMOVE: colors.danger, RELOCATED: colors.info, REUSED: colors.info };
 
 const PAGE = 20;
-const asDate = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '');
+const asDate = (iso?: string | null) => formatDateTime(iso, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
 
 export function Handshake({ siteId }: { siteId: string }) {
   const { user } = useAuth();
@@ -474,7 +474,7 @@ function StepDialog({ step, siteId, provider, rev, onClose, onDone }: { step: Wo
         {needsReason ? (
           <View style={{ gap: 6, zIndex: 10 }}>
             <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.text }}>Why? (required)</Text>
-            <Select value={reason} onChange={setReason} placeholder="Choose a reason" width={480} options={codes.map((c) => ({ key: c.REASON_CODE, label: c.DESCRIPTION || c.REASON_CODE }))} />
+            <Select value={reason} onChange={setReason} placeholder="Choose a reason" width={480} options={codes.map((c) => ({ key: c.REASON_CODE, label: c.DESCRIPTION || c.REASON_CODE }))} inline />
           </View>
         ) : null}
         {needsReason || needsComment ? (
@@ -592,7 +592,7 @@ function LineDialog({ edit, rev, onClose, onDone }: { edit: { mode: 'edit' | 'ad
         ) : null}
         <View style={{ gap: 6, zIndex: 10 }}>
           <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.text }}>Why? (required)</Text>
-          <Select value={reason} onChange={setReason} placeholder="Choose a reason" width={480} options={codes.map((c) => ({ key: c.REASON_CODE, label: c.DESCRIPTION || c.REASON_CODE }))} />
+          <Select value={reason} onChange={setReason} placeholder="Choose a reason" width={480} options={codes.map((c) => ({ key: c.REASON_CODE, label: c.DESCRIPTION || c.REASON_CODE }))} inline />
         </View>
         <View style={{ gap: 6 }}>
           <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.text }}>Comment (optional)</Text>

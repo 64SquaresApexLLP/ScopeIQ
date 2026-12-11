@@ -7,3 +7,4 @@ AE_ENGINEER,A&E Engineer,A&E firm (e.g. Meridian A&E Group),"Receive redlines, a
 EHS,EH&S Manager,Ericsson EH&S,"Receive safety and structural alerts (SA fail, guyed, rooftop) and acknowledge mitigation",EH&S alerts; Site requirements,SCOPEIQ_EHS,N,Alerts only
 ADMIN,Platform Administrator,Innosquares,"Manage users, reference data, rule sets and environment settings",Admin; Reference data; Rules; Logs,SCOPEIQ_ADMIN,Y,Everything
 RF_ENGINEER,RF Engineer,Innosquares,"RF Engineer",Overview,SCOPEIQ_RF,N,Assigned market sites
+PROJECT_MANAGER,Project Manager,Innosquares,"Review scheduling scope, offer crew rates, and finalize crew, work plan and budget",Timeline; Inbox,SCOPEIQ_PM,Y,Project scheduling sites

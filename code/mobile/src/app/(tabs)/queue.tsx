@@ -7,7 +7,7 @@ import { RefreshControl, ScrollView, Text, View } from 'react-native';
 import { colors, space } from '../../components/theme';
 import { Badge, Card, EmptyState, ErrorView, ListItem, Loading, PageHeader, s, Tabs } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
-import { label } from '../../lib/format';
+import { formatDate, label } from '../../lib/format';
 import { Row as R } from '../../lib/types';
 import { useApi } from '../../lib/useApi';
 
@@ -55,7 +55,7 @@ export default function Queue() {
                 right={<Badge text={x.SEVERITY} dot />} />);
             if (q === 'bom') return (
               <ListItem key={x.BOM_REV_ID ?? i} last={last} icon="list" iconColor={colors.ok} onPress={() => router.push({ pathname: '/bom/[revId]', params: { revId: x.BOM_REV_ID } })}
-                title={<Site id={x.SITE_ID} extra={x.REV_LABEL} />} subtitle={`${label(x.KIND)}  ·  created ${String(x.CREATED_AT ?? '').slice(0, 10)}`} right={<Badge text={x.STATUS} dot />} />);
+                title={<Site id={x.SITE_ID} extra={x.REV_LABEL} />} subtitle={`${label(x.KIND)}  ·  created ${formatDate(x.CREATED_AT) ?? '—'}`} right={<Badge text={x.STATUS} dot />} />);
             if (q === 'rfi') return (
               <ListItem key={x.RFI_ID ?? i} last={last} icon="help-circle" iconColor={colors.info} onPress={() => router.push({ pathname: '/site/[id]', params: { id: x.SITE_ID, tab: 'redlines' } })}
                 title={<Site id={x.SITE_ID} extra={x.TO_PARTY === 'AE_ENGINEER' ? 'To A&E Engineer' : 'To Admin'} />} subtitle={x.SUBJECT} right={<Badge text={x.STATUS} dot />} />);

@@ -3,6 +3,7 @@ import { ScrollView } from 'react-native';
 import { Button, Card, Chips, ErrorView, KV, Loading, Muted, s } from '../components/ui';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { formatDatesInText } from '../lib/format';
 import { Row as R } from '../lib/types';
 import { useApi } from '../lib/useApi';
 
@@ -30,7 +31,7 @@ export default function Reference() {
       {err ? <ErrorView error={err} /> : null}
       <Chips value={t} onChange={setT} options={(tables.data ?? []).map((x) => ({ key: x.table, label: `${x.table} (${x.rows})` }))} />
       {rows.error ? <ErrorView error={rows.error} /> : !rows.data ? <Loading /> : rows.data.slice(0, 200).map((r, i) => (
-        <Card key={i}>{Object.entries(r).filter(([, v]) => v !== '' && v != null).map(([k, v]) => <KV key={k} k={k} v={String(v)} />)}</Card>
+        <Card key={i}>{Object.entries(r).filter(([, v]) => v !== '' && v != null).map(([k, v]) => <KV key={k} k={k} v={formatDatesInText(String(v))} />)}</Card>
       ))}
     </ScrollView>
   );

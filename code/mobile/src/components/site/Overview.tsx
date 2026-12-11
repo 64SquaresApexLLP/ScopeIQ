@@ -6,7 +6,7 @@ import { Linking, Pressable, Text, View, useWindowDimensions } from 'react-nativ
 import { FilePreviewModal, FilePreviewTarget } from '../FilePreviewModal';
 import { api, ApiError, authedUrl } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import { clean } from '../../lib/format';
+import { clean, formatDate, formatDateTime } from '../../lib/format';
 import { Row as R, SiteDetail } from '../../lib/types';
 import { mutateApi } from '../../lib/useApi';
 import { colors, radius, shadow, space } from '../theme';
@@ -18,16 +18,7 @@ const web = (style: object) => style as any;
 const size = (n?: number | null) =>
   !n ? null : n >= 1073741824 ? `${(n / 1073741824).toFixed(1)} GB` : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 
-const parseDate = (v?: string | null) => {
-  if (!v) return null;
-  const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(v) ? `${v}T00:00:00` : v);
-  return isNaN(d.getTime()) ? null : d;
-};
-const fmtDate = (v?: string | null) => parseDate(v)?.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) ?? null;
-const fmtDateTime = (v?: string | null) => {
-  const d = parseDate(v);
-  return d ? `${fmtDate(v)}, ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : null;
-};
+const fmtDateTime = (v?: string | null) => formatDateTime(v, { hour: 'numeric', minute: '2-digit' });
 
 // ------------------------------------------------------------------ document types and statuses
 const TYPE_ORDER = ['CD', 'DRONE_POINTCLOUD', 'DRONE_VIDEO', 'MA_SA', 'RFDS', 'BOM_REV0', 'DRONE_VENDOR', 'DRONE_META', 'DRONE_IMAGE'];
@@ -249,7 +240,7 @@ function DocRow({ x, wide, pickedRev, onPreview }: { x: R; wide: boolean; picked
   const stt = statusInfo(x.STATUS);
   const dim = x.STATUS === 'SUPERSEDED' || x.STATUS === 'DUPLICATE';
   const fmt = [x.FILE_FORMAT, size(x.SIZE_BYTES)].filter(Boolean).join(' · ') || 'Not available';
-  const uploaded = fmtDateTime(x.REGISTERED_AT) ?? fmtDate(x.DOC_DATE) ?? 'Not available';
+  const uploaded = fmtDateTime(x.REGISTERED_AT) ?? formatDate(x.DOC_DATE) ?? 'Not available';
   const note = x.STATUS === 'SUPERSEDED' ? (pickedRev ? `Replaced by ${pickedRev}` : 'Replaced by a newer revision')
     : x.STATUS === 'DUPLICATE' ? 'Same content as another file in this site' : null;
   const rev = x.REVISION ? (

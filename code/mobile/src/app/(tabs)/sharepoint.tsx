@@ -436,7 +436,7 @@ export default function SharePoint() {
                       }}
                     >
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: space(3) }}>
-                        <IconBadge name={fileIcon(f.name)} size={34} color={isBlockedAe || isDup ? colors.danger : isUpd ? '#2563EB' : undefined} />
+                        <IconBadge name={fileIcon(f.name)} size={34} color={isBlockedAe || isDup ? colors.danger : isUpd ? colors.accent : undefined} />
                         <View style={{ flex: 1 }}>
                           <Row style={{ alignItems: 'center', gap: space(2), flexWrap: 'wrap' }}>
                             <Text style={{ color: colors.text, fontWeight: '700' }} numberOfLines={1}>
@@ -444,7 +444,7 @@ export default function SharePoint() {
                             </Text>
                             {isBlockedAe ? <Badge text="A&E RESTRICTED · WILL NOT UPLOAD" color={colors.danger} /> : null}
                             {isDup ? <Badge text="ALREADY EXISTS · WILL NOT UPLOAD" color={colors.danger} /> : null}
-                            {isUpd ? <Badge text="CHANGES DETECTED" color="#2563EB" /> : null}
+                            {isUpd ? <Badge text="CHANGES DETECTED" color={colors.accent} /> : null}
                           </Row>
                           {isBlockedAe ? (
                             <Text style={{ fontSize: 12, color: colors.danger, fontWeight: '600', marginTop: 2 }}>
@@ -567,8 +567,8 @@ export default function SharePoint() {
                               height: 20,
                               borderRadius: 5,
                               borderWidth: 1.5,
-                              borderColor: f.replace ? '#2563EB' : colors.muted,
-                              backgroundColor: f.replace ? '#2563EB' : '#FFFFFF',
+                              borderColor: f.replace ? colors.accent : colors.muted,
+                              backgroundColor: f.replace ? colors.accent : colors.surface,
                               alignItems: 'center',
                               justifyContent: 'center',
                             }}

@@ -141,7 +141,7 @@ function Sites() {
         actions={can('ADMIN') ? <Button small icon="plus" title="Create site" onPress={() => router.push('/(tabs)/admin')} /> : undefined} />
 
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: space(3), flexWrap: 'wrap', marginBottom: space(3), zIndex: 5 }}>
-        <SearchBox value={q} onChangeText={setQ} placeholder="Search by site ID, name, city or service provider" style={{ flex: 1, minWidth: 260 }} />
+        <SearchBox value={q} onChangeText={setQ} placeholder="Search by site ID, name, city or service provider" style={{ flexGrow: 1, flexShrink: 1, flexBasis: 260, minWidth: 0 }} />
         {states.length > 1 ? <Select value={state} onChange={setState} width={220} options={[{ key: 'ALL', label: 'All workflow states' }, ...states.map((k) => ({ key: k, label: label(k) }))]} /> : null}
       </View>
       <View style={{ marginBottom: space(3) }}>

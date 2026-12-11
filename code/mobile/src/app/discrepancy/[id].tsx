@@ -37,7 +37,7 @@ export default function Discrepancy() {
 
   if (d.error) {
     return (
-      <AppShell crumbs={[{ label: 'Sites', href: '/(tabs)/sites' }, { label: 'Discrepancy' }]}>
+      <AppShell insetTop={false} crumbs={[{ label: 'Sites', href: '/(tabs)/sites' }, { label: 'Discrepancy' }]}>
         <View style={[s.screen, { flex: 1 }]}>
           <View style={[s.content, { maxWidth: 1240, width: '100%', alignSelf: 'center' }]}>
             <ErrorView error={d.error} onRetry={d.reload} />
@@ -48,7 +48,7 @@ export default function Discrepancy() {
   }
   if (!d.data) {
     return (
-      <AppShell crumbs={[{ label: 'Sites', href: '/(tabs)/sites' }, { label: 'Discrepancy' }]}>
+      <AppShell insetTop={false} crumbs={[{ label: 'Sites', href: '/(tabs)/sites' }, { label: 'Discrepancy' }]}>
         <View style={[s.screen, { flex: 1 }]}>
           <Loading />
         </View>
@@ -92,7 +92,7 @@ export default function Discrepancy() {
   ];
 
   return (
-    <AppShell crumbs={crumbs}>
+    <AppShell insetTop={false} crumbs={crumbs}>
       <Stack.Screen options={{ title: `${x.SITE_ID} ${x.RULE_ID}` }} />
       <View style={[s.screen, { flex: 1 }]}>
         {/* Header band matching site/[id].tsx */}

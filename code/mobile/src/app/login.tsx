@@ -5,7 +5,8 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import React, { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, useWindowDimensions, View } from 'react-native';
-import { colors, shadow, shadowLift, space } from '../components/theme';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { colors, font, radius, shadow, shadowLift, space, tint } from '../components/theme';
 import { Button, ErrorView, Icon, IconName, Skeleton, s } from '../components/ui';
 import { ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -15,14 +16,14 @@ import { useApi } from '../lib/useApi';
 interface DemoUser { user_id: string; name: string; role: string; organisation: string; persona: string; password_required?: boolean }
 type McIcon = React.ComponentProps<typeof MaterialCommunityIcons>['name'];
 
-const PAGE_BG = '#F4F7FB';
-const SKY = '#93C5FD';          // light blue used for accents on the navy panel
+const SKY = colors.accentLight;
 const web = (style: object) => style as any;   // web-only style keys (transitions, cursor)
 
 const ROLES: { role: string; icon: McIcon; blurb: string }[] = [
   { role: 'SCOPER', icon: 'hard-hat', blurb: 'Upload documents, run the pipeline and review findings.' },
   { role: 'AE_ENGINEER', icon: 'math-compass', blurb: 'Review drawings, respond to RFIs and complete redlines in the work queue.' },
   { role: 'RF_ENGINEER', icon: 'radio-tower', blurb: 'RF Engineer.' },
+  { role: 'PROJECT_MANAGER', icon: 'clipboard-check-outline', blurb: 'Review scope, offer crew rates and finalize the work plan and budget.' },
   { role: 'CX_SP', icon: 'handshake-outline', blurb: 'Review drawings and BOM, agree or request changes in the handshake.' },
   { role: 'ADMIN', icon: 'shield-account-outline', blurb: 'Create sites and manage the platform.' },
 ];
@@ -70,25 +71,25 @@ function RoleCard({ icon, title, blurb, selected, busy, onPress, children }: {
   const [hovered, setHovered] = useState(false);
   const active = selected || hovered;
   return (
-    <View style={[{ backgroundColor: selected ? '#FAFCFF' : '#fff', borderRadius: 14, borderWidth: 1, marginBottom: space(3),
+    <View style={[{ backgroundColor: selected ? colors.surfaceAlt : colors.card, borderRadius: radius.lg, borderWidth: 1, marginBottom: space(2.5),
       borderColor: selected ? colors.accent : hovered ? colors.borderStrong : colors.border, overflow: 'hidden' },
       web({ transitionProperty: 'border-color, box-shadow, background-color', transitionDuration: '160ms' }),
-      selected ? web({ boxShadow: '0 0 0 3px rgba(37,99,235,0.12), 0 4px 12px rgba(16,24,40,0.06)' }) : hovered ? shadowLift : shadow]}>
+      active ? shadowLift : shadow]}>
       <Pressable onPress={onPress} onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)} disabled={busy}
         accessibilityRole="button" accessibilityLabel={`${title}. ${blurb}`} accessibilityState={{ selected, expanded: selected, busy }}
-        style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: space(3.5), paddingVertical: space(3.5), paddingHorizontal: space(4),
+        style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: space(3), paddingVertical: space(3.5), paddingHorizontal: space(3.5),
           opacity: pressed ? 0.88 : 1 }, web({ cursor: busy ? 'default' : 'pointer' })]}>
-        <View style={[{ width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center',
-          backgroundColor: selected ? colors.accent : '#EEF4FF', borderWidth: 1, borderColor: selected ? colors.accent : '#DBE7FE' },
+        <View style={[{ width: 44, height: 44, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center',
+          backgroundColor: selected ? colors.accent : colors.soft, borderWidth: 1, borderColor: selected ? colors.accent : tint.info.line },
           web({ transitionProperty: 'background-color', transitionDuration: '160ms' })]}>
           <MaterialCommunityIcons name={icon} size={22} color={selected ? '#fff' : colors.accent} />
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={{ fontWeight: '600', color: colors.text, fontSize: 15, letterSpacing: -0.1 }}>{title}</Text>
+          <Text style={s.title}>{title}</Text>
           <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 19, marginTop: 2 }}>{blurb}</Text>
         </View>
         {busy ? <ActivityIndicator size="small" color={colors.accent} /> : (
-          <View style={[{ width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: active ? '#EEF4FF' : 'transparent' },
+          <View style={[{ width: 28, height: 28, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: active ? colors.soft : 'transparent' },
             web({ transitionProperty: 'background-color', transitionDuration: '160ms' })]}>
             <Icon name={selected ? 'chevron-down' : 'arrow-right'} size={16} color={active ? colors.accent : colors.faint} />
           </View>
@@ -147,20 +148,37 @@ export default function Login() {
     }
   };
 
-  const pad = roomy ? 64 : split ? 40 : 24;
+  const pad = roomy ? 64 : split ? 36 : 20;
+
+  const features = (
+    <View style={{ gap: split ? space(5) : space(4), maxWidth: 520 }}>
+      {FEATURES.map((f) => (
+        <View key={f.title} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: space(3.5) }}>
+          <View style={{ width: 38, height: 38, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center',
+            backgroundColor: colors.navy2, borderWidth: 1, borderColor: colors.navyBorder }}>
+            <Icon name={f.icon} size={17} color={SKY} />
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={{ fontFamily: font.heading, color: '#fff', fontSize: 15, fontWeight: '700' }}>{f.title}</Text>
+            <Text style={{ color: colors.navyText, fontSize: 13.5, lineHeight: 20, marginTop: space(0.5) }}>{f.text}</Text>
+          </View>
+        </View>
+      ))}
+    </View>
+  );
 
   const brand = (
     <View style={{ flex: split ? 11 : undefined, backgroundColor: colors.navy, overflow: 'hidden' }}>
       <BrandBackdrop compact={!split} />
-      <View style={{ flex: 1, padding: pad, paddingTop: split ? pad : 28, paddingBottom: split ? pad : 36, justifyContent: 'space-between', gap: split ? space(10) : space(7) }}>
+      <View style={{ flex: 1, padding: pad, paddingTop: split ? pad : space(6), paddingBottom: split ? pad : space(6), justifyContent: 'space-between', gap: split ? space(10) : space(4) }}>
         {/* brand */}
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: space(3) }}>
-          <View style={{ width: 40, height: 40, borderRadius: 10, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' }}>
+          <View style={{ width: 42, height: 42, borderRadius: radius.md, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' }}>
             <MaterialCommunityIcons name="radio-tower" size={22} color="#fff" />
           </View>
           <View style={{ flexShrink: 1 }}>
-            <Text style={{ color: '#fff', fontSize: 20, fontWeight: '700', letterSpacing: -0.3 }}>ScopeIQ</Text>
-            <Text style={{ color: 'rgba(191,214,255,0.72)', fontSize: 10.5, fontWeight: '600', letterSpacing: 1.4, marginTop: 1 }}>
+            <Text style={{ fontFamily: font.heading, color: '#fff', fontSize: 21, fontWeight: '800', letterSpacing: -0.4 }}>ScopeIQ</Text>
+            <Text style={{ color: colors.navyText, fontSize: 10.5, fontWeight: '600', letterSpacing: 0.85, marginTop: 1 }}>
               CELL-SITE SCOPING AND ENGINEERING OPERATIONS
             </Text>
           </View>
@@ -168,33 +186,19 @@ export default function Login() {
 
         {/* headline + description */}
         <View style={{ maxWidth: 560 }}>
-          <Text accessibilityRole="header" style={{ color: '#fff', fontSize: roomy ? 40 : split ? 32 : 26, fontWeight: '700',
-            letterSpacing: roomy ? -1.1 : -0.8, lineHeight: roomy ? 48 : split ? 39 : 32 }}>
+          <Text accessibilityRole="header" style={{ fontFamily: font.heading, color: '#fff', fontSize: roomy ? 46 : split ? 34 : 25, fontWeight: '800',
+            letterSpacing: roomy ? -1.45 : -0.6, lineHeight: roomy ? 54 : split ? 42 : 31 }}>
             Cell-site scoping and engineering operations.
           </Text>
-          <Text style={{ color: SKY, fontSize: split ? 18 : 16, fontWeight: '600', marginTop: space(4), letterSpacing: -0.2 }}>
+          <Text style={{ color: SKY, fontSize: split ? 18 : 15, fontWeight: '600', marginTop: space(split ? 4 : 2.5), letterSpacing: -0.2 }}>
             Telecom site scoping, automated.
           </Text>
-          <Text style={{ color: 'rgba(226,232,240,0.78)', fontSize: split ? 15 : 14, lineHeight: split ? 24 : 21, marginTop: space(2), maxWidth: 470 }}>
+          <Text style={{ color: colors.navyText, fontSize: split ? 15 : 13.5, lineHeight: split ? 24 : 20, marginTop: space(2), maxWidth: 470 }}>
             From documents to a reviewed bill of materials, with every finding backed by evidence.
           </Text>
         </View>
 
-        {/* feature highlights */}
-        <View style={{ gap: split ? space(5) : space(4), maxWidth: 520 }}>
-          {FEATURES.map((f) => (
-            <View key={f.title} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: space(3.5) }}>
-              <View style={{ width: 38, height: 38, borderRadius: 10, alignItems: 'center', justifyContent: 'center',
-                backgroundColor: 'rgba(37,99,235,0.18)', borderWidth: 1, borderColor: 'rgba(147,197,253,0.22)' }}>
-                <Icon name={f.icon} size={17} color={SKY} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: '#fff', fontSize: 14.5, fontWeight: '600' }}>{f.title}</Text>
-                <Text style={{ color: 'rgba(203,213,225,0.78)', fontSize: 13.5, lineHeight: 20, marginTop: 2 }}>{f.text}</Text>
-              </View>
-            </View>
-          ))}
-        </View>
+        {split ? features : null}
       </View>
     </View>
   );
@@ -207,12 +211,12 @@ export default function Login() {
       <Text style={{ color: colors.muted, fontSize: 12.5 }}>Use the username and password your administrator gave you.</Text>
       <View>
         <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.text, marginBottom: 6 }}>Username</Text>
-        <TextInput style={[s.input, { backgroundColor: '#fff' }]} value={username} onChangeText={setUsername} autoCapitalize="none" autoCorrect={false}
+        <TextInput style={s.input} value={username} onChangeText={setUsername} autoCapitalize="none" autoCorrect={false}
           autoComplete="username" onSubmitEditing={signIn} autoFocus accessibilityLabel="Username" />
       </View>
       <View>
         <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.text, marginBottom: 6 }}>Password</Text>
-        <TextInput style={[s.input, { backgroundColor: '#fff' }]} value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none"
+        <TextInput style={s.input} value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none"
           autoCorrect={false} autoComplete="password" onSubmitEditing={signIn} accessibilityLabel="Password" />
       </View>
       {error ? <ErrorView error={error} /> : null}
@@ -222,9 +226,9 @@ export default function Login() {
   );
 
   const panel = (
-    <View style={{ width: '100%', maxWidth: 480, alignSelf: 'center', paddingHorizontal: split ? (roomy ? 48 : 32) : 16, paddingVertical: split ? 48 : 28 }}>
-      <Text accessibilityRole="header" style={{ fontSize: split ? 28 : 24, fontWeight: '700', color: colors.text, letterSpacing: -0.6 }}>Welcome to ScopeIQ</Text>
-      <Text style={{ color: colors.muted, fontSize: 14.5, marginTop: 6, marginBottom: space(7) }}>Choose your role to continue.</Text>
+    <View style={{ width: '100%', maxWidth: 540, alignSelf: 'center', paddingHorizontal: split ? (roomy ? 48 : 28) : 16, paddingVertical: split ? 48 : 24 }}>
+      <Text accessibilityRole="header" style={[s.pageTitle, !split && s.compactPageTitle]}>Welcome to ScopeIQ</Text>
+      <Text style={[s.pageSubtitle, { marginBottom: space(5) }]}>Choose your role to continue.</Text>
       {error && !chosen ? <View style={{ marginBottom: space(3) }}><ErrorView error={error} /></View> : null}
       {users.error ? <ErrorView error={users.error} onRetry={users.reload} /> : null}
       {users.loading && !users.data ? ROLES.map((r) => <Skeleton key={r.role} height={74} r={14} style={{ marginBottom: space(3) }} />) : null}
@@ -237,19 +241,26 @@ export default function Login() {
           </RoleCard>
         );
       })}
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: space(4) }}>
-        <Icon name="lock" size={13} color={colors.faint} />
-        <Text style={{ color: colors.faint, fontSize: 12 }}>Access is limited to the sites and actions of your role.</Text>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: space(2), marginTop: space(4), paddingTop: space(3),
+        borderTopWidth: 1, borderTopColor: colors.border }}>
+        <Icon name="lock" size={14} color={colors.muted} />
+        <Text style={{ flex: 1, color: colors.muted, fontSize: 12, lineHeight: 18 }}>Access is limited to the sites and actions of your role.</Text>
       </View>
     </View>
   );
 
   return split ? (
-    <View style={{ flex: 1, flexDirection: 'row', backgroundColor: PAGE_BG }}>
+    <SafeAreaView style={{ flex: 1, flexDirection: 'row', backgroundColor: colors.surface }}>
       {brand}
-      <ScrollView style={{ flex: 9, backgroundColor: PAGE_BG }} contentContainerStyle={{ flexGrow: 1, justifyContent: 'center' }}>{panel}</ScrollView>
-    </View>
+      <ScrollView style={{ flex: 9, backgroundColor: colors.bg }} contentContainerStyle={{ flexGrow: 1, justifyContent: 'center' }} keyboardShouldPersistTaps="handled">{panel}</ScrollView>
+    </SafeAreaView>
   ) : (
-    <ScrollView style={{ flex: 1, backgroundColor: PAGE_BG }}>{brand}{panel}</ScrollView>
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface }}>
+      <ScrollView style={s.screen} keyboardShouldPersistTaps="handled">
+        {brand}
+        {panel}
+        <View style={{ backgroundColor: colors.navy, paddingHorizontal: pad, paddingVertical: space(6) }}>{features}</View>
+      </ScrollView>
+    </SafeAreaView>
   );
 }
