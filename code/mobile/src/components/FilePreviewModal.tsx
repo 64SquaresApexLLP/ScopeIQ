@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { api, authedUrl } from '../lib/api';
+import { formatDateTime } from '../lib/format';
 import { colors, shadow, space } from './theme';
 import { Badge, Button, Icon, IconBadge, IconName, Muted, Row } from './ui';
 
@@ -920,7 +921,7 @@ function PdfViewer({
                 key: p.page_number,
                 id: `siq-sheet-${sheetKey(p)}`,
                 style: {
-                  outline: focusKey && sheetKey(p) === focusKey ? '3px solid #2563EB' : 'none',
+                  outline: focusKey && sheetKey(p) === focusKey ? `3px solid ${colors.accent}` : 'none',
                   outlineOffset: 6,
                   borderRadius: 6,
                   display: 'flex',
@@ -1154,7 +1155,7 @@ export function FilePreviewModal({
                   {[
                     kb(data?.size || target.size),
                     data?.modified
-                      ? `Updated ${new Date(data.modified).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}, ${new Date(data.modified).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
+                      ? `Updated ${formatDateTime(data.modified, { hour: 'numeric', minute: '2-digit' }) ?? '—'}`
                       : null,
                     target.folder ? `Folder: ${target.folder}` : null,
                   ]

@@ -22,6 +22,8 @@ export default function Discrepancy() {
   const { can } = useAuth();
   const [text, setText] = useState('');
   const [err, setErr] = useState<ApiError | null>(null);
+  const [openingRfi, setOpeningRfi] = useState(false);
+  const [rfiMessage, setRfiMessage] = useState('');
 
   const post = async (path: string, body: unknown) => {
     setErr(null);
@@ -35,7 +37,7 @@ export default function Discrepancy() {
 
   if (d.error) {
     return (
-      <AppShell crumbs={[{ label: 'Sites', href: '/(tabs)/sites' }, { label: 'Discrepancy' }]}>
+      <AppShell insetTop={false} crumbs={[{ label: 'Sites', href: '/(tabs)/sites' }, { label: 'Discrepancy' }]}>
         <View style={[s.screen, { flex: 1 }]}>
           <View style={[s.content, { maxWidth: 1240, width: '100%', alignSelf: 'center' }]}>
             <ErrorView error={d.error} onRetry={d.reload} />
@@ -46,7 +48,7 @@ export default function Discrepancy() {
   }
   if (!d.data) {
     return (
-      <AppShell crumbs={[{ label: 'Sites', href: '/(tabs)/sites' }, { label: 'Discrepancy' }]}>
+      <AppShell insetTop={false} crumbs={[{ label: 'Sites', href: '/(tabs)/sites' }, { label: 'Discrepancy' }]}>
         <View style={[s.screen, { flex: 1 }]}>
           <Loading />
         </View>
@@ -62,6 +64,26 @@ export default function Discrepancy() {
   const isSentToAe = !isRedlineRemoved && !isAeRevised && (x.AE_STATUS === 'SENT_TO_AE' || x.STATUS === 'REDLINED');
   const revLabel = x.AE_REVISION_LABEL || 'REV 2';
 
+  const openLinkedRfi = async () => {
+    setOpeningRfi(true);
+    setErr(null);
+    setRfiMessage('');
+    try {
+      const rfis = await api.get<R[]>(`/rfis?site_id=${encodeURIComponent(x.SITE_ID)}`);
+      const linked = rfis.filter((rfi) => Array.isArray(rfi.DISC_IDS) && rfi.DISC_IDS.includes(x.DISC_ID));
+      const rfi = linked.find((row) => row.STATUS === 'DRAFT') ?? linked[0];
+      if (!rfi) {
+        setRfiMessage('No RFI is linked to this discrepancy.');
+        return;
+      }
+      router.push({ pathname: '/site/[id]', params: { id: x.SITE_ID, tab: 'redlines', section: 'RFIS', itemId: rfi.RFI_ID } });
+    } catch (e) {
+      setErr(e as ApiError);
+    } finally {
+      setOpeningRfi(false);
+    }
+  };
+
   const crumbs = [
     { label: 'Sites', href: '/(tabs)/sites' },
     { label: x.SITE_ID, href: `/site/${x.SITE_ID}?tab=discrepancies` },
@@ -70,7 +92,7 @@ export default function Discrepancy() {
   ];
 
   return (
-    <AppShell crumbs={crumbs}>
+    <AppShell insetTop={false} crumbs={crumbs}>
       <Stack.Screen options={{ title: `${x.SITE_ID} ${x.RULE_ID}` }} />
       <View style={[s.screen, { flex: 1 }]}>
         {/* Header band matching site/[id].tsx */}
@@ -211,12 +233,23 @@ export default function Discrepancy() {
             <View style={{ flex: 1, minWidth: wide ? 320 : undefined, width: '100%' }}>
               <Section title="Actions">
                 <Card>
-                  <WorkflowActions actions={x.ACTIONS} endpoint={`/discrepancies/${id}/transition`} entity="DISCREPANCY" onDone={d.reload} />
+                  <WorkflowActions actions={x.ACTIONS} endpoint={`/discrepancies/${id}/transition`} entity="DISCREPANCY"
+                    onDone={(action) => {
+                      void d.reload();
+                      if (action === 'RAISE_RFI') void openLinkedRfi();
+                    }} />
+                  {x.STATUS === 'RFI_RAISED' && can('SCOPER', 'REVIEWER', 'ADMIN') ? (
+                    <View style={{ marginTop: space(2) }}>
+                      <Button small kind="secondary" iconRight="arrow-right" title={openingRfi ? 'Opening RFI…' : 'Open linked RFI'}
+                        disabled={openingRfi} onPress={openLinkedRfi} />
+                    </View>
+                  ) : null}
                   {!isSentToAe && !isAeRevised && x.STATUS !== 'CLOSED' && can('SCOPER', 'REVIEWER', 'ADMIN') ? (
                     <View style={{ marginTop: space(2) }}>
                       <Button small title="Send to A&E for drawing revision" onPress={() => post(`/discrepancies/${id}/send-to-ae`, {})} />
                     </View>
                   ) : null}
+                  {rfiMessage ? <Muted style={{ marginTop: space(2) }}>{rfiMessage}</Muted> : null}
                   {err ? <View style={{ marginTop: space(2) }}><ErrorView error={err} /></View> : null}
                 </Card>
               </Section>

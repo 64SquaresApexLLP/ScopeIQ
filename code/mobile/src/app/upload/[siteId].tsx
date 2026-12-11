@@ -227,8 +227,8 @@ export default function Upload() {
                   </Row>
                 ) : inspection?.isUpdated ? (
                   <Row style={{ gap: space(1.5), alignItems: 'center' }}>
-                    <Icon name="file-text" size={14} color="#2563EB" />
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#2563EB' }}>
+                    <Icon name="file-text" size={14} color={colors.accent} />
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: colors.accent }}>
                       {inspection.diff?.added_count ? `Changes Detected (+${inspection.diff.added_count})` : 'Changes Detected'}
                     </Text>
                   </Row>
@@ -316,12 +316,12 @@ export default function Upload() {
             }}
           >
             <Row style={{ gap: space(2), alignItems: 'center' }}>
-              <Icon name="file-text" size={24} color="#2563EB" />
+              <Icon name="file-text" size={24} color={colors.accent} />
               <View style={{ flex: 1 }}>
                 <Row style={{ gap: space(2), alignItems: 'center' }}>
                   <Text style={{ fontWeight: '800', color: '#1E40AF', fontSize: 16 }}>Changes Detected</Text>
                   {inspection.diff?.added_count ? (
-                    <Badge text={`${inspection.diff.added_count} change${inspection.diff.added_count > 1 ? 's' : ''}`} color="#2563EB" />
+                    <Badge text={`${inspection.diff.added_count} change${inspection.diff.added_count > 1 ? 's' : ''}`} color={colors.accent} />
                   ) : null}
                 </Row>
                 <Text style={{ color: '#3B82F6', fontSize: 12.5, marginTop: 2 }}>
@@ -359,7 +359,7 @@ export default function Upload() {
                 style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: space(1.5) }}
               >
                 <Row style={{ gap: space(1.5), alignItems: 'center' }}>
-                  <Icon name="layers" size={16} color="#2563EB" />
+                  <Icon name="layers" size={16} color={colors.accent} />
                   <Text style={{ fontWeight: '800', fontSize: 13.5, color: '#1E40AF' }}>
                     What is changed in this file:
                   </Text>
@@ -511,7 +511,7 @@ export default function Upload() {
             <Muted style={{ marginTop: space(2) }}>{done.MESSAGE}</Muted>
 
             {done.diff?.summary ? (
-              <Text style={{ fontSize: 12, color: '#2563EB', marginTop: space(1), fontWeight: '600' }}>
+              <Text style={{ fontSize: 12, color: colors.accent, marginTop: space(1), fontWeight: '600' }}>
                 {`Additions: ${done.diff.summary}`}
               </Text>
             ) : null}

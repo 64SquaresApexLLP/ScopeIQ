@@ -14,7 +14,7 @@ import { Badge, Button, Card, Chips, ErrorView, Hero, Icon, IconBadge, Muted, s 
 const log = getLogger('admin.logins');
 const PH = '#A9B3C2';
 const MIN_PASSWORD = 8;
-const ROLES = ['SCOPER', 'AE_ENGINEER', 'CX_SP', 'RF_ENGINEER'] as const;   // roles that sign in with a password (auth.password_roles)
+const ROLES = ['SCOPER', 'AE_ENGINEER', 'CX_SP', 'RF_ENGINEER', 'PROJECT_MANAGER'] as const;
 
 function Field({ label, hint, error, children }: { label: string; hint?: string; error?: string; children: React.ReactNode }) {
   return (

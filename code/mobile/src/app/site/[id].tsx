@@ -9,7 +9,7 @@ import { Overview } from '../../components/site/Overview';
 import { Pipeline } from '../../components/site/Pipeline';
 import { ProviderBom, ProviderDrawings, ProviderReview, ProviderScope } from '../../components/site/Provider';
 import { Redlines } from '../../components/site/Redlines';
-import { colors, space } from '../../components/theme';
+import { colors, gutter, space } from '../../components/theme';
 import { Badge, ErrorView, Icon, IconName, Loading, s, Tabs } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
 import { clean } from '../../lib/format';
@@ -42,9 +42,9 @@ function SiteHeader({ id, d }: { id: string; d: SiteDetail | null }) {
     { icon: 'file-text', text: d && d.documents.length ? `${d.documents.length} document${d.documents.length === 1 ? '' : 's'}` : undefined },
   ].filter((f) => f.text);
   return (
-    <View style={{ backgroundColor: '#fff', paddingHorizontal: space(6), paddingTop: space(5) }}>
+    <View style={{ backgroundColor: colors.surface, paddingHorizontal: gutter, paddingTop: space(5) }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: space(3), flexWrap: 'wrap' }}>
-        <Text style={{ fontSize: 22, fontWeight: '600', color: colors.text, letterSpacing: -0.3 }}>{id}</Text>
+        <Text accessibilityRole="header" style={[s.pageTitle, s.compactPageTitle]}>{id}</Text>
         {site.WORKFLOW_STATE ? <Badge text={site.WORKFLOW_STATE} color={colors.info} dot /> : null}
         {site.STREAM ? <Badge text={site.STREAM} color={colors.neutral} /> : null}
       </View>
@@ -96,9 +96,9 @@ export default function Site() {
     <AppShell crumbs={isAe ? [{ label: 'Sites', href: '/(tabs)/sites' }, { label: id }, { label: 'Redlines & RFIs' }]
       : [{ label: 'Sites', href: '/(tabs)/sites' }, { label: id }, { label: activeTab === 'pipeline' ? 'Pipeline run' : tabs.find((t) => t.key === activeTab)?.label ?? '' }]}>
       <View style={[s.screen, { flex: 1 }]}>
-        <View style={{ backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: colors.border }}>
+        <View style={{ backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.border }}>
           <SiteHeader id={id} d={d.data} />
-          {tabs.length > 1 ? <Tabs tabs={tabs} value={activeTab} onChange={setTab} style={{ paddingHorizontal: space(6), marginTop: space(4), marginBottom: space(4) }} /> : <View style={{ height: space(4) }} />}
+          {tabs.length > 1 ? <Tabs tabs={tabs} value={activeTab} onChange={setTab} style={{ paddingHorizontal: gutter, marginTop: space(4), marginBottom: space(4) }} /> : <View style={{ height: space(4) }} />}
         </View>
         <ScrollView
           contentContainerStyle={[s.content, { maxWidth: activeTab === 'pipeline' ? 1640 : activeTab === 'bom' || activeTab === 'handshake' ? 1440 : 1240, width: '100%', alignSelf: 'center' }]}

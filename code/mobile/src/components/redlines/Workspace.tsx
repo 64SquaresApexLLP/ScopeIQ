@@ -6,7 +6,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Image, Linking, Modal, Platform, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { api, ApiError, authedUrl } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import { label, roleLabel, when } from '../../lib/format';
+import { formatDate, label, roleLabel, when } from '../../lib/format';
 import { Row as R } from '../../lib/types';
 import { useApi } from '../../lib/useApi';
 import { colors, radius, shadow, space, tint } from '../theme';
@@ -106,11 +106,6 @@ const RFI_META: Record<string, { text: string; color: string; step: number }> = 
 };
 const redMeta = (st: string) => RED_META[redGroup(st)] ?? { text: label(st), color: colors.neutral, step: 0 };
 const rfiMeta = (st: string) => RFI_META[st] ?? { text: label(st), color: colors.neutral, step: 0 };
-const ago = (iso?: string | null) => {
-  if (!iso) return '';
-  const d = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
-  return d <= 0 ? 'Today' : d === 1 ? '1 day ago' : `${d} days ago`;
-};
 const stamp = (x: R) => String(x.SUBMITTED_AT || x.CREATED_AT || x.UPDATED_AT || '');
 
 /** Where an item is on its way, one dot per step. */
@@ -544,7 +539,7 @@ function RequestRfiDialog({ open, fixedSiteId, onClose, onCreated }: { open: boo
           {!fixedSiteId ? (
             <View style={{ gap: 6, zIndex: 10 }}>
               <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.text }}>Site</Text>
-              <Select value={siteId || null} onChange={(v) => setSiteId(v)} placeholder={sites.loading ? 'Loading sites…' : 'Select a site'} width={480} options={siteOptions} />
+              <Select value={siteId || null} onChange={(v) => setSiteId(v)} placeholder={sites.loading ? 'Loading sites…' : 'Select a site'} width={480} options={siteOptions} inline />
             </View>
           ) : null}
           <View style={{ gap: 6 }}>
@@ -684,7 +679,7 @@ export function RedlinesRfisWorkspace({ siteId, initialSection, onGoCurrentPipel
         </View>
         <Text style={{ fontSize: 13.5, fontWeight: '600', color: colors.text, marginTop: 4 }} numberOfLines={2}>{section === 'REDLINES' ? x.MARKUP ?? '-' : x.SUBJECT ?? '-'}</Text>
         <Text style={{ fontSize: 12, color: colors.muted, marginTop: 2 }} numberOfLines={1}>
-          {[section === 'REDLINES' ? `${x.DOC_TYPE} ${x.DOC_REVISION ?? ''} · sheet ${x.SHEET}` : toPartyLabel(x.TO_PARTY), ago(stamp(x))].filter(Boolean).join('  ·  ')}
+          {[section === 'REDLINES' ? `${x.DOC_TYPE} ${x.DOC_REVISION ?? ''} · sheet ${x.SHEET}` : toPartyLabel(x.TO_PARTY), formatDate(stamp(x))].filter(Boolean).join('  ·  ')}
         </Text>
       </Pressable>
     );

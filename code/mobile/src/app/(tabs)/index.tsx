@@ -6,8 +6,8 @@ import { Redirect, router, useFocusEffect } from 'expo-router';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { elapsed, RUN_STATE, runState, STAGES, STATE, stageState } from '../../components/site/pipeline/model';
-import { colors, font, radius, space, tint } from '../../components/theme';
-import { Badge, Button, Chips, EmptyState, ErrorView, IconName, Loading, s, SearchBox, Skeleton } from '../../components/ui';
+import { colors, font, radius, shadowLift, space, tint } from '../../components/theme';
+import { Badge, Button, Chips, EmptyState, ErrorView, IconName, Loading, PageHeader, s, SearchBox, Skeleton } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
 import { roleLabel, when } from '../../lib/format';
 import { PipelineRun, PipelineStep, Row } from '../../lib/types';
@@ -35,12 +35,12 @@ function currentStage(r: PipelineRun) {
 // ------------------------------------------------------------------ building blocks
 function Panel({ title, subtitle, icon, action, children, style, padded = true }: { title: string; subtitle?: string; icon?: IconName; action?: React.ReactNode; children: React.ReactNode; style?: any; padded?: boolean }) {
   return (
-    <View style={[{ backgroundColor: '#fff', borderRadius: 14, borderWidth: 1, borderColor: colors.border, overflow: 'hidden', boxShadow: '0 1px 2px rgba(16,24,40,0.04)' } as any, style]}>
+    <View style={[s.card, { padding: 0, marginBottom: 0, overflow: 'hidden' }, style]}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: space(3), paddingHorizontal: space(5), paddingTop: space(4), paddingBottom: space(3), flexWrap: 'wrap' }}>
         {icon ? <View style={{ width: 30, height: 30, borderRadius: 8, backgroundColor: tint.info.bg, alignItems: 'center', justifyContent: 'center' }}><Feather name={icon} size={15} color={colors.accent} /></View> : null}
-        <View style={{ flex: 1, minWidth: 180 }}>
-          <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>{title}</Text>
-          {subtitle ? <Text style={{ fontSize: 12.5, color: colors.muted, marginTop: 1 }}>{subtitle}</Text> : null}
+        <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 155, minWidth: 0 }}>
+          <Text style={s.title}>{title}</Text>
+          {subtitle ? <Text style={[s.muted, { marginTop: space(0.5) }]}>{subtitle}</Text> : null}
         </View>
         {action}
       </View>
@@ -52,15 +52,15 @@ function Panel({ title, subtitle, icon, action, children, style, padded = true }
 function Kpi({ label, value, icon, tone, hint, onPress, loading }: { label: string; value: React.ReactNode; icon: IconName; tone?: string; hint?: string; onPress?: () => void; loading?: boolean }) {
   return (
     <Pressable onPress={onPress} disabled={!onPress} accessibilityRole={onPress ? 'button' : undefined}
-      style={({ hovered }: any) => [{ flexGrow: 1, flexBasis: 150, minWidth: 0, backgroundColor: '#fff', borderRadius: 14, borderWidth: 1, borderColor: hovered && onPress ? colors.borderStrong : colors.border, padding: space(4.5) },
-        hovered && onPress ? ({ boxShadow: '0 4px 14px rgba(16,24,40,0.07)' } as any) : null]}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Text style={{ fontSize: 12.5, color: colors.muted, fontWeight: '500' }}>{label}</Text>
+      style={({ hovered }: any) => [s.card, { flexGrow: 1, flexBasis: 150, minWidth: 0, marginBottom: 0 },
+        hovered && onPress ? { borderColor: tint.info.line, ...shadowLift } : null]}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space(2) }}>
+        <Text style={{ ...s.statLabel, flexShrink: 1 }}>{label}</Text>
         <View style={{ width: 30, height: 30, borderRadius: 8, backgroundColor: tone ? tone + '14' : colors.surfaceAlt, alignItems: 'center', justifyContent: 'center' }}>
           <Feather name={icon} size={15} color={tone ?? colors.muted} />
         </View>
       </View>
-      {loading ? <Skeleton width={60} height={26} style={{ marginTop: 8 }} /> : <Text style={{ fontSize: 28, fontWeight: '600', color: colors.text, letterSpacing: -0.6, marginTop: 4 }}>{value}</Text>}
+      {loading ? <Skeleton width={60} height={26} style={{ marginTop: 8 }} /> : <Text style={s.statValue}>{value}</Text>}
       {hint ? <Text style={{ fontSize: 12, color: colors.faint, marginTop: 2 }} numberOfLines={1}>{hint}</Text> : null}
     </Pressable>
   );
@@ -88,6 +88,7 @@ type SiteFilter = 'ALL' | 'RUNNING' | 'COMPLETED' | 'FINDINGS' | 'STOPPED' | 'FA
 
 export default function Home() {
   const { user } = useAuth();
+  if (user?.role === 'PROJECT_MANAGER') return <Redirect href="/(tabs)/scheduling" />;
   if (user?.role === 'RF_ENGINEER') {
     return (
       <View style={[s.screen, { flex: 1 }]}>
@@ -188,18 +189,12 @@ function Dashboard() {
     <ScrollView style={s.screen} contentContainerStyle={[s.content, { maxWidth: 1480, width: '100%', alignSelf: 'center' }]}
       refreshControl={<RefreshControl refreshing={d.loading && !!d.data} onRefresh={() => reloadAll()} />}>
       {/* header */}
-      <View style={{ flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: space(4), flexWrap: 'wrap', marginBottom: space(5) }}>
-        <View style={{ flexShrink: 1, minWidth: 260 }}>
-          <Text style={{ fontSize: 12, fontWeight: '600', color: colors.accent, marginBottom: 4 }}>{`Signed in as ${roleLabel(user?.role)}`}</Text>
-          <Text style={{ fontSize: 24, fontWeight: '600', color: colors.text, letterSpacing: -0.4 }}>Scoping operations</Text>
-          <Text style={{ fontSize: 14, color: colors.muted, marginTop: 4 }}>Site progress, pipeline runs and engineering reviews across your sites.</Text>
-        </View>
-        <View style={{ flexDirection: 'row', gap: space(2), flexWrap: 'wrap', maxWidth: '100%', flexShrink: 1 }}>
+      <PageHeader eyebrow={`Signed in as ${roleLabel(user?.role)}`} title="Scoping operations"
+        subtitle="Site progress, pipeline runs and engineering reviews across your sites." actions={<>
           <Button kind="secondary" icon="rotate-cw" title="Refresh" onPress={() => reloadAll()} />
           <Button kind="secondary" icon="map-pin" title="All sites" onPress={() => router.push('/(tabs)/sites')} />
           {can('ADMIN') ? <Button icon="upload-cloud" title="Add documents" onPress={() => router.push('/(tabs)/sharepoint')} /> : null}
-        </View>
-      </View>
+        </>} />
       {d.error ? <ErrorView error={d.error} onRetry={d.reload} /> : null}
 
       {/* A. KPIs */}
@@ -216,7 +211,7 @@ function Dashboard() {
       </View>
 
       {/* B + D */}
-      <View style={{ flexDirection: wide ? 'row' : 'column', gap: space(4), alignItems: 'flex-start', marginBottom: space(4) }}>
+      <View style={{ flexDirection: wide ? 'row' : 'column', gap: space(4), alignItems: 'stretch', marginBottom: space(4) }}>
         <Panel title="Site scoping overview" subtitle="Latest pipeline run of each site" icon="map" style={{ flex: wide ? 1.7 : undefined, width: wide ? undefined : '100%' }} padded={false}
           action={<Button small kind="ghost" title="Sites" iconRight="arrow-right" onPress={() => router.push('/(tabs)/sites')} />}>
           <View style={{ paddingHorizontal: space(5), gap: space(3), paddingBottom: space(3) }}>
@@ -276,8 +271,9 @@ function Dashboard() {
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space(2), marginBottom: space(4) }}>
                 {[{ l: 'Pending redlines', v: openRed.length, i: 'edit-3' as IconName }, { l: openRfi.some((x) => x.STATUS === 'DRAFT') ? `Open RFIs (${openRfi.filter((x) => x.STATUS === 'DRAFT').length} drafts)` : 'Open RFIs', v: openRfi.length, i: 'help-circle' as IconName },
                   { l: 'Awaiting A&E', v: aeQueue.length, i: 'tool' as IconName }, { l: 'Awaiting Admin / Ericsson', v: adminQueue.length, i: 'briefcase' as IconName }].map((m) => (
-                  <View key={m.l} style={{ flexGrow: 1, flexBasis: 130, padding: space(3), borderRadius: 10, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}><Feather name={m.i} size={12} color={colors.muted} /><Text style={{ fontSize: 11.5, color: colors.muted }} numberOfLines={1}>{m.l}</Text></View>
+                  <View key={m.l} style={{ flexGrow: 1, flexBasis: '46%', minWidth: 112, padding: space(3), borderRadius: radius.md,
+                    backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}><Feather name={m.i} size={12} color={colors.muted} /><Text style={{ flex: 1, fontSize: 11.5, color: colors.muted }}>{m.l}</Text></View>
                     <Text style={{ fontSize: 20, fontWeight: '600', color: m.v ? colors.text : colors.faint, marginTop: 2 }}>{m.v}</Text>
                   </View>
                 ))}

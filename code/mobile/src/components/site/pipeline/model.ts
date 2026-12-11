@@ -3,7 +3,7 @@
 // STEPS (status, counts, message, timing) or from /pipeline/runs/{run}/steps/{key}.
 import { duration } from '../StageTimeline';
 import { PipelineRun, PipelineStep } from '../../../lib/types';
-import { colors } from '../../theme';
+import { colors, tint } from '../../theme';
 
 type IconName = import('../../ui').IconName;
 
@@ -21,7 +21,7 @@ export type StageState = 'COMPLETED' | 'RUNNING' | 'REVIEW' | 'FAILED' | 'PENDIN
 
 export const STATE: Record<StageState, { label: string; color: string; bg: string; line: string; icon: IconName }> = {
   COMPLETED: { label: 'Completed', color: '#0F766E', bg: '#ECF7F5', line: '#B7DFD9', icon: 'check' },
-  RUNNING: { label: 'Running', color: '#2563EB', bg: '#EEF4FF', line: '#BFD3FB', icon: 'loader' },
+  RUNNING: { label: 'Running', color: tint.info.fg, bg: tint.info.bg, line: tint.info.line, icon: 'loader' },
   REVIEW: { label: 'Review required', color: '#D97706', bg: '#FEF6E7', line: '#F8D9A8', icon: 'alert-triangle' },
   FAILED: { label: 'Failed', color: '#DC2626', bg: '#FDEEEE', line: '#F6C4C4', icon: 'x' },
   PENDING: { label: 'Pending', color: '#94A3B8', bg: '#F8FAFC', line: '#E2E8F0', icon: 'clock' },
@@ -52,7 +52,7 @@ export function stageState(steps: PipelineStep[], i: number): StageState {
 
 export type RunState = 'NOT_STARTED' | 'RUNNING' | 'COMPLETED' | 'FINDINGS' | 'FAILED' | 'STOPPED';
 export const RUN_STATE: Record<RunState, { label: string; color: string }> = {
-  NOT_STARTED: { label: 'Not started', color: colors.neutral }, RUNNING: { label: 'Running', color: '#2563EB' },
+  NOT_STARTED: { label: 'Not started', color: colors.neutral }, RUNNING: { label: 'Running', color: colors.info },
   COMPLETED: { label: 'Completed', color: '#0F766E' }, FINDINGS: { label: 'Completed with findings', color: '#D97706' },
   FAILED: { label: 'Failed', color: '#DC2626' }, STOPPED: { label: 'Stopped after stage 4', color: '#D97706' },
 };

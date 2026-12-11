@@ -1,14 +1,17 @@
 // Inbox: notifications for the signed-in role. Opening one marks it read and goes to the item it is about.
 import { router } from 'expo-router';
 import React, { useState } from 'react';
-import { RefreshControl, ScrollView, Text, View } from 'react-native';
+import { RefreshControl, ScrollView, Text, TextInput, View } from 'react-native';
 import { colors, space } from '../../components/theme';
-import { Badge, Button, Card, Chips, EmptyState, ErrorView, IconName, ListItem, Loading, PageHeader, s } from '../../components/ui';
-import { api } from '../../lib/api';
+import { Badge, Button, Card, Chips, Dialog, EmptyState, ErrorView, IconName, ListItem, Loading, Muted, PageHeader, s } from '../../components/ui';
+import { api, ApiError } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import { label, when } from '../../lib/format';
+import { formatDatesInText, label, when } from '../../lib/format';
 import { Row as R } from '../../lib/types';
-import { useApi } from '../../lib/useApi';
+import { mutateApi, useApi } from '../../lib/useApi';
+
+const isCertificateNotice = (n: R) => n.ENTITY_TYPE === 'SCHEDULING'
+  && /^(VERIFY_CREW|QUALIFICATIONS|CERTIFICATES_SENT|CERTIFICATE_CHANGES|CERTIFICATE_REPLY):/.test(n.ENTITY_ID ?? '');
 
 function kindOf(n: R): { text: string; color: string; icon: IconName } {
   if (n.ENTITY_TYPE === 'PIPELINE_RUN') {
@@ -19,18 +22,98 @@ function kindOf(n: R): { text: string; color: string; icon: IconName } {
   if (n.ENTITY_TYPE === 'REDLINE') return { text: 'Redline', color: colors.warn, icon: 'edit-3' };
   if (n.ENTITY_TYPE === 'DISCREPANCY') return { text: 'Finding', color: colors.danger, icon: 'alert-triangle' };
   if (n.ENTITY_TYPE === 'BOM_REVISION') return { text: 'BOM revision', color: colors.ok, icon: 'list' };
+  if (n.ENTITY_TYPE === 'SCHEDULING_INFORMATION') return { text: 'Information request', color: colors.info, icon: 'message-square' };
+  if (n.ENTITY_TYPE === 'SCHEDULING_CONVERSATION') return { text: 'Timeline message', color: colors.info, icon: 'message-square' };
+  if (n.ENTITY_TYPE === 'SCHEDULING' && n.ENTITY_ID?.startsWith('HANDOFF:')) {
+    return { text: 'Crew and budget finalized', color: colors.info, icon: 'calendar' };
+  }
+  if (isCertificateNotice(n)) {
+    const event = n.ENTITY_ID.split(':')[0];
+    const title = {
+      CERTIFICATES_SENT: 'Crew certificates received',
+      CERTIFICATE_CHANGES: 'Certificate changes requested',
+      CERTIFICATE_REPLY: 'Replacement proposal received',
+    } as Record<string, string>;
+    return { text: title[event] ?? 'Crew qualifications', color: colors.info, icon: 'check-square' };
+  }
   return { text: label(n.ENTITY_TYPE ?? 'Notice'), color: colors.neutral, icon: 'bell' };
+}
+
+function InformationRequestDialog({ requestId, onClose }: { requestId: string; onClose: () => void }) {
+  const path = `/scheduling/information-requests/${requestId}`;
+  const request = useApi<{ site_id: string; message: string; requested_at: string; reply?: { message: string; replied_at: string } | null }>(path);
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  const submit = async () => {
+    if (!request.data || !message.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.post(`${path}/reply`, { message: message.trim() });
+      setMessage('');
+      mutateApi('/scheduling/sites');
+      await request.reload();
+    } catch (e) {
+      setError(e as ApiError);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open onClose={onClose} title="Scheduling Information Request" footer={
+      <>
+        <Button small kind="secondary" title="Close" onPress={onClose} />
+        {request.data ? <Button small icon="send" title={busy ? 'Sending…' : 'Send Reply'} disabled={busy || !message.trim()} onPress={submit} /> : null}
+      </>
+    }>
+      {request.error ? <ErrorView error={request.error} onRetry={request.reload} /> : null}
+      {request.loading && !request.data ? <Loading rows={2} /> : null}
+      {request.data ? (
+        <View style={{ gap: space(2) }}>
+          <Muted>{`${request.data.site_id} · ${when(request.data.requested_at)}`}</Muted>
+          <Text style={{ color: colors.text }}>{request.data.message}</Text>
+          {request.data.reply ? <Muted>{`Your reply · ${request.data.reply.message}`}</Muted> : null}
+          <TextInput style={[s.input, { minHeight: 72, textAlignVertical: 'top' }]} multiline value={message}
+            onChangeText={setMessage} maxLength={1000} editable={!busy} accessibilityLabel="Requested information"
+            placeholder="Enter the requested information" />
+          {error ? <ErrorView error={error} /> : null}
+        </View>
+      ) : null}
+    </Dialog>
+  );
 }
 
 export default function Inbox() {
   const { user } = useAuth();
   const [unread, setUnread] = useState<'unread' | 'all'>('unread');
+  const [informationRequestId, setInformationRequestId] = useState<string | null>(null);
   const limited = user?.role === 'CX_SP' || user?.role === 'AE_ENGINEER';      // these roles see their site page only, never the scoping screens
-  const inbox = useApi<R[]>(`/workflow/inbox?unread_only=${unread === 'unread'}`);
+  const inbox = useApi<R[]>(`/workflow/inbox?unread_only=${unread === 'unread'}`, user?.role === 'ADMIN'
+    ? { pollMs: 15_000, keepPolling: () => true }
+    : undefined);
   const open = async (n: R) => {
-    if (!n.READ_AT) await api.post(`/workflow/inbox/${n.NOTIFICATION_ID}/read`).catch(() => undefined);
+    if (!n.READ_AT) {
+      await api.post(`/workflow/inbox/${n.NOTIFICATION_ID}/read`).catch(() => undefined);
+      mutateApi('/workflow/inbox');
+    }
     const rfiOrRedline = n.ENTITY_TYPE === 'RFI' || n.ENTITY_TYPE === 'REDLINE';
     const section = n.ENTITY_TYPE === 'RFI' ? 'RFIS' : 'REDLINES';
+    if (n.ENTITY_TYPE === 'SCHEDULING_INFORMATION' && n.ENTITY_ID) {
+      setInformationRequestId(n.ENTITY_ID);
+      void inbox.reload();
+      return;
+    }
+    if (n.ENTITY_TYPE === 'SCHEDULING' || n.ENTITY_TYPE === 'SCHEDULING_CONVERSATION') {
+      const conversation = n.ENTITY_TYPE === 'SCHEDULING_CONVERSATION' ? n.ENTITY_ID?.split(':')[0] : undefined;
+      router.push({
+        pathname: '/(tabs)/scheduling',
+        params: { siteId: n.SITE_ID, conversation, ...(isCertificateNotice(n) ? { certificates: '1' } : {}) },
+      });
+      void inbox.reload();
+      return;
+    }
     if (limited) {
       if (n.ENTITY_TYPE === 'RFI' && user?.role === 'CX_SP') {
         router.push({ pathname: '/rfis', params: { section: 'RFIS', ...(n.ENTITY_ID ? { itemId: n.ENTITY_ID } : {}) } });
@@ -70,6 +153,7 @@ export default function Inbox() {
   };
   const markAll = async () => {
     await Promise.all((inbox.data ?? []).filter((n) => !n.READ_AT).map((n) => api.post(`/workflow/inbox/${n.NOTIFICATION_ID}/read`)));
+    mutateApi('/workflow/inbox');
     void inbox.reload();
   };
   const list = inbox.data ?? [];
@@ -92,11 +176,13 @@ export default function Inbox() {
                   {n.SITE_ID ? <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.accent }}>{n.SITE_ID}</Text> : null}
                   {!n.READ_AT ? <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent }} /> : null}
                 </View>}
-                subtitle={n.MESSAGE} meta={when(n.CREATED_AT)} />
+                subtitle={n.MESSAGE ? formatDatesInText(n.MESSAGE) : undefined} meta={when(n.CREATED_AT)} />
             );
           })}
         </Card>
       )}
+      {informationRequestId ? <InformationRequestDialog key={informationRequestId} requestId={informationRequestId}
+        onClose={() => setInformationRequestId(null)} /> : null}
     </ScrollView>
   );
 }

@@ -17,7 +17,7 @@ router = APIRouter(prefix="/sites", tags=["sites"])
 # what an A&E engineer is told about a site: where it is and what kind of structure, with its redline and RFI counts
 _AE_SITE_FIELDS = ("SITE_ID", "SITE_NAME", "ADDRESS", "CITY", "STATE", "ZIP", "MARKET", "STRUCTURE_TYPE", "HEIGHT_FT")
 
-# what a service provider is told about a site
+# Site identity and handoff details for the provider home and Timeline picker.
 _PROVIDER_SITE_FIELDS = ("SITE_ID", "SITE_NAME", "ADDRESS", "CITY", "STATE", "ZIP", "MARKET", "LATITUDE", "LONGITUDE", "STRUCTURE_TYPE", "HEIGHT_FT",
                          "STRUCTURE_OWNER", "PROJECT_NAME", "PROJECT_TYPE", "CX_SP")
 
@@ -29,13 +29,13 @@ def _check_scope(user: dict, site: dict) -> None:
 
 
 @router.get("")
-def list_sites(user: dict = Depends(current_user)):
+def list_sites(user: dict = Depends(current_user), summary: bool = False):
     r = repo()
     sites = r.select("CORE.SITE", site_scope(user) or None, order_by="SITE_ID")
     if user["role"] == "AE_ENGINEER":     # an A&E engineer's list: the sites that have redlines or RFIs for the firm, with the counts
         work = ae_work()
         return [{**{k: s.get(k) for k in _AE_SITE_FIELDS}, **{k.upper(): v for k, v in work[s["SITE_ID"]].items()}} for s in sites if s["SITE_ID"] in work]
-    if user["role"] == "CX_SP":           # a service provider's list: the site and what it has been given, nothing of the scoping work
+    if user["role"] == "CX_SP" or (summary and user["role"] in ("ADMIN", "SCOPER", "PROJECT_MANAGER")):
         return [{**{k: s.get(k) for k in _PROVIDER_SITE_FIELDS}, "DRAWINGS_READY": bool(provider_drawings(s["SITE_ID"], s)), "PHASE": provider_phase(s)} for s in sites]
 
     # Document counts: one query for all sites, grouped by SITE_ID + DOC_TYPE

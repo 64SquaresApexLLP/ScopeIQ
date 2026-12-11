@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from api.deps import internal_only, scoping_only
-from api.routers import admin, auth, bom, discrepancies, documents, estimate, pipeline, redlines, sharepoint, sites, workflow
+from api.routers import admin, auth, bom, discrepancies, documents, estimate, pipeline, redlines, scheduling, sharepoint, sites, workflow
 from scopeiq.common.context import RunContext, current, reset_context, set_context
 from scopeiq.common.errors import AppError, ErrorRecorder
 from scopeiq.common.logging import configure_logging, get_logger, payloads_enabled
@@ -54,7 +54,8 @@ def create_app() -> FastAPI:
         token = set_context(RunContext(correlation_id=cid, component="api"))
         t0 = time.perf_counter()
         try:
-            if payloads_enabled() and request.method in ("POST", "PATCH", "PUT"):
+            is_project_message = request.url.path.rstrip("/").endswith("/project-messages")
+            if payloads_enabled() and request.method in ("POST", "PATCH", "PUT") and not is_project_message:
                 body = await request.body()
                 if request.headers.get("content-type", "").startswith("application/json"):
                     log.debug("request %s %s body=%s", request.method, request.url.path, body[:2000].decode(errors="replace"))
@@ -90,7 +91,7 @@ def create_app() -> FastAPI:
 
     workbench = (pipeline, discrepancies, bom, estimate)        # the scoping workbench: closed to a service provider and to an A&E engineer
     internal = (redlines, sharepoint)                           # redlines, RFIs and files: closed to a service provider (A&E has its own part of them)
-    for r in (auth, sites, documents, pipeline, discrepancies, redlines, bom, estimate, workflow, admin, sharepoint):
+    for r in (auth, sites, documents, pipeline, discrepancies, redlines, bom, estimate, workflow, admin, sharepoint, scheduling):
         app.include_router(r.router, dependencies=[Depends(scoping_only)] if r in workbench else [Depends(internal_only)] if r in internal else [])
 
     out = Path(st.path("paths.output_dir"))

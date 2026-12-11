@@ -374,10 +374,13 @@ export default function SharePoint() {
       <Hero icon="upload-cloud" title="SharePoint documents" subtitle={sites.data?.location ?? 'Connecting...'} />
       {sites.error ? <ErrorView error={sites.error} onRetry={sites.reload} /> : null}
 
-      <Step n={1} title="Choose a site" hint="Files are saved only in the folder of the site you pick.">
-        {sites.data && sites.data.sites.length === 0 ? (
-          <Muted>No sites yet. An administrator needs to create one first.</Muted>
-        ) : (
+      {sites.data && sites.data.sites.length === 0 ? (
+        <Card style={{ padding: space(5), gap: space(2) }}>
+          <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>No site created yet</Text>
+          <Muted>An administrator needs to create one first.</Muted>
+        </Card>
+      ) : (
+        <Step n={1} title="Choose a site">
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space(3) }}>
             {sites.data?.sites.map((x) => {
               const on = x.site_id === siteId;
@@ -394,8 +397,8 @@ export default function SharePoint() {
               );
             })}
           </View>
-        )}
-      </Step>
+        </Step>
+      )}
 
       {!siteId ? (
         sites.data && sites.data.sites.length > 0 ? (
@@ -433,7 +436,7 @@ export default function SharePoint() {
                       }}
                     >
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: space(3) }}>
-                        <IconBadge name={fileIcon(f.name)} size={34} color={isBlockedAe || isDup ? colors.danger : isUpd ? '#2563EB' : undefined} />
+                        <IconBadge name={fileIcon(f.name)} size={34} color={isBlockedAe || isDup ? colors.danger : isUpd ? colors.accent : undefined} />
                         <View style={{ flex: 1 }}>
                           <Row style={{ alignItems: 'center', gap: space(2), flexWrap: 'wrap' }}>
                             <Text style={{ color: colors.text, fontWeight: '700' }} numberOfLines={1}>
@@ -441,7 +444,7 @@ export default function SharePoint() {
                             </Text>
                             {isBlockedAe ? <Badge text="A&E RESTRICTED · WILL NOT UPLOAD" color={colors.danger} /> : null}
                             {isDup ? <Badge text="ALREADY EXISTS · WILL NOT UPLOAD" color={colors.danger} /> : null}
-                            {isUpd ? <Badge text="CHANGES DETECTED" color="#2563EB" /> : null}
+                            {isUpd ? <Badge text="CHANGES DETECTED" color={colors.accent} /> : null}
                           </Row>
                           {isBlockedAe ? (
                             <Text style={{ fontSize: 12, color: colors.danger, fontWeight: '600', marginTop: 2 }}>
@@ -564,8 +567,8 @@ export default function SharePoint() {
                               height: 20,
                               borderRadius: 5,
                               borderWidth: 1.5,
-                              borderColor: f.replace ? '#2563EB' : colors.muted,
-                              backgroundColor: f.replace ? '#2563EB' : '#FFFFFF',
+                              borderColor: f.replace ? colors.accent : colors.muted,
+                              backgroundColor: f.replace ? colors.accent : colors.surface,
                               alignItems: 'center',
                               justifyContent: 'center',
                             }}

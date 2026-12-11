@@ -1,10 +1,11 @@
 // ScopeIQ component library: the building blocks every screen uses. Flat, technical, consistent.
 import { Feather } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, TextStyle, View, ViewStyle } from 'react-native';
+import { ActivityIndicator, Animated, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, TextStyle, useWindowDimensions, View, ViewStyle } from 'react-native';
 import { ApiError } from '../lib/api';
 import { settings } from '../lib/config';
-import { colors, font, radius, shadow, shadowLift, shadowPopover, space, statusColor, tint, tintFor } from './theme';
+import { formatDatesInText } from '../lib/format';
+import { colors, controlHeight, font, gutter, radius, shadow, shadowLift, shadowPopover, space, statusColor, tint, tintFor } from './theme';
 
 export type IconName = React.ComponentProps<typeof Feather>['name'];
 
@@ -35,7 +36,7 @@ export function Card({ children, style, onPress, padded = true }: { children: Re
   if (!onPress) return <View style={[s.card, !padded && { padding: 0 }, style as any]}>{children}</View>;
   return (
     <Pressable onPress={onPress} accessibilityRole="button"
-      style={({ pressed, hovered }: any) => [s.card, !padded && { padding: 0 }, hovered && { borderColor: colors.borderStrong, ...shadowLift }, pressed && { opacity: 0.85 }, style as any]}>
+      style={({ pressed, hovered }: any) => [s.card, !padded && { padding: 0 }, hovered && { borderColor: tint.info.line, ...shadowLift }, pressed && { backgroundColor: colors.surfaceAlt }, style as any]}>
       {children}
     </Pressable>
   );
@@ -75,15 +76,17 @@ export function Divider({ style }: { style?: ViewStyle }) {
 
 /** Page title block: optional eyebrow, title, description and right-aligned actions. */
 export function PageHeader({ title, subtitle, eyebrow, actions, children }: { title: string; subtitle?: string; eyebrow?: string; actions?: React.ReactNode; children?: React.ReactNode }) {
+  const { width } = useWindowDimensions();
+  const compact = width < 600;
   return (
-    <View style={{ marginBottom: space(5) }}>
-      <View style={{ flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: space(4), flexWrap: 'wrap' }}>
-        <View style={{ flexShrink: 1, minWidth: 240 }}>
+    <View style={s.pageHeader}>
+      <View style={[s.pageHeaderRow, compact && s.pageHeaderCompact]}>
+        <View style={compact ? undefined : s.pageHeading}>
           {eyebrow ? <Text style={s.eyebrow}>{eyebrow}</Text> : null}
-          <Text style={s.pageTitle}>{title}</Text>
-          {subtitle ? <Text style={[s.muted, { fontSize: 14, marginTop: 4, maxWidth: 720 }]}>{subtitle}</Text> : null}
+          <Text accessibilityRole="header" style={[s.pageTitle, compact && s.compactPageTitle]}>{title}</Text>
+          {subtitle ? <Text style={s.pageSubtitle}>{subtitle}</Text> : null}
         </View>
-        {actions ? <View style={{ flexDirection: 'row', gap: space(2), alignItems: 'center', flexWrap: 'wrap' }}>{actions}</View> : null}
+        {actions ? <View style={s.pageActions}>{actions}</View> : null}
       </View>
       {children ? <View style={{ marginTop: space(4) }}>{children}</View> : null}
     </View>
@@ -95,12 +98,13 @@ export function Hero({ title, subtitle, children }: { title: string; subtitle?: 
 }
 
 // ------------------------------------------------------------------ status
-export function Badge({ text, color, dot, style }: { text?: string | null; color?: string; dot?: boolean; style?: ViewStyle }) {
+export function Badge({ text, color, dot, icon, style }: { text?: string | null; color?: string; dot?: boolean; icon?: IconName; style?: ViewStyle }) {
   if (!text) return null;
   const t = tintFor(color ?? statusColor(text));
   return (
     <View style={[s.badge, { backgroundColor: t.bg, borderColor: t.line }, style]}>
-      {dot ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.fg }} /> : null}
+      {icon ? <Feather name={icon} size={12} color={t.fg} />
+        : dot ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.fg }} /> : null}
       <Text style={[s.badgeText, { color: t.fg }]} numberOfLines={1}>{humanize(text)}</Text>
     </View>
   );
@@ -113,7 +117,7 @@ export function Banner({ kind = 'info', title, children, icon, action }: { kind?
   return (
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space(3), padding: space(3.5), borderRadius: radius.lg, backgroundColor: t.bg, borderWidth: 1, borderColor: t.line, marginBottom: space(3), alignItems: 'flex-start' }}>
       <Feather name={ic} size={16} color={t.fg} style={{ marginTop: 1 }} />
-      <View style={{ flex: 1, minWidth: 220, gap: 2 }}>
+      <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0, gap: 2 }}>
         {title ? <Text style={{ fontWeight: '600', color: t.fg, fontSize: 13.5 }}>{title}</Text> : null}
         {typeof children === 'string' ? <Text style={{ color: colors.text, fontSize: 13, lineHeight: 19 }}>{children}</Text> : children}
       </View>
@@ -137,19 +141,20 @@ export function Button({ title, onPress, kind = 'primary', disabled, small, icon
 }) {
   const v = {
     primary: { bg: colors.accent, hover: colors.accentHover, fg: '#fff', line: colors.accent },
-    danger: { bg: colors.danger, hover: '#B91C1C', fg: '#fff', line: colors.danger },
-    secondary: { bg: '#fff', hover: colors.surfaceAlt, fg: colors.text, line: colors.borderStrong },
-    outline: { bg: '#fff', hover: colors.surfaceAlt, fg: colors.text, line: colors.borderStrong },
-    ghost: { bg: 'transparent', hover: colors.surfaceAlt, fg: colors.accent, line: 'transparent' },
+    danger: { bg: colors.danger, hover: colors.red, fg: '#fff', line: colors.danger },
+    secondary: { bg: colors.surface, hover: colors.surfaceAlt, fg: colors.text, line: colors.borderStrong },
+    outline: { bg: colors.surface, hover: colors.surfaceAlt, fg: colors.text, line: colors.borderStrong },
+    ghost: { bg: 'transparent', hover: colors.soft, fg: colors.accent, line: 'transparent' },
   }[kind];
+  const foreground = disabled ? colors.faint : v.fg;
   return (
-    <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button"
+    <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityState={{ disabled }}
       style={({ pressed, hovered }: any) => [s.btn, small && s.btnSmall,
-        { backgroundColor: hovered && !disabled ? v.hover : v.bg, borderColor: v.line, opacity: disabled ? 0.5 : pressed ? 0.9 : 1 },
-        (kind === 'secondary' || kind === 'outline') && shadow, style]}>
-      {icon ? <Feather name={icon} size={small ? 13 : 15} color={v.fg} /> : null}
-      <Text style={[s.btnText, { color: v.fg }, small && { fontSize: 12.5 }]} numberOfLines={1}>{title}</Text>
-      {iconRight ? <Feather name={iconRight} size={small ? 13 : 15} color={v.fg} /> : null}
+        { backgroundColor: disabled ? tint.neutral.bg : hovered || pressed ? v.hover : v.bg,
+          borderColor: disabled ? colors.border : v.line }, kind !== 'ghost' && !disabled && shadow, style]}>
+      {icon ? <Feather name={icon} size={small ? 14 : 16} color={foreground} /> : null}
+      <Text style={[s.btnText, { color: foreground }, small && s.btnTextSmall]}>{title}</Text>
+      {iconRight ? <Feather name={iconRight} size={small ? 14 : 16} color={foreground} /> : null}
     </Pressable>
   );
 }
@@ -157,7 +162,7 @@ export function Button({ title, onPress, kind = 'primary', disabled, small, icon
 export function IconButton({ icon, onPress, label, color = colors.muted, danger }: { icon: IconName; onPress: () => void; label: string; color?: string; danger?: boolean }) {
   return (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label}
-      style={({ hovered, pressed }: any) => ({ width: 30, height: 30, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center',
+      style={({ hovered, pressed }: any) => ({ width: 36, height: 36, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center',
         backgroundColor: hovered ? (danger ? tint.danger.bg : colors.surfaceAlt) : 'transparent', opacity: pressed ? 0.7 : 1 })}>
       <Feather name={icon} size={15} color={danger ? colors.danger : color} />
     </Pressable>
@@ -196,17 +201,20 @@ export function SearchBox({ value, onChangeText, placeholder, style }: { value: 
 }
 
 /** Simple dropdown: a button that opens a list of options under it. */
-export function Select<T extends string>({ value, options, onChange, placeholder = 'Select', width = 200 }: { value: T | null; options: { key: T; label: string }[]; onChange: (v: T) => void; placeholder?: string; width?: number }) {
+export function Select<T extends string>({ value, options, onChange, placeholder = 'Select', width = 200, inline = false }: {
+  value: T | null; options: { key: T; label: string }[]; onChange: (v: T) => void; placeholder?: string; width?: number; inline?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const cur = options.find((o) => o.key === value);
   return (
-    <View style={{ width, zIndex: open ? 50 : 1 }}>
-      <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button" style={({ hovered }: any) => [s.select, hovered && { borderColor: colors.borderStrong }]}>
+    <View style={{ width, maxWidth: '100%', zIndex: !inline && open ? 50 : 1 }}>
+      <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button" accessibilityState={{ expanded: open }}
+        style={({ hovered }: any) => [s.select, (hovered || open) && { borderColor: colors.accent }]}>
         <Text style={{ flex: 1, fontSize: 13.5, color: cur ? colors.text : colors.faint }} numberOfLines={1}>{cur?.label ?? placeholder}</Text>
         <Feather name={open ? 'chevron-up' : 'chevron-down'} size={15} color={colors.muted} />
       </Pressable>
       {open ? (
-        <View style={[s.menu, shadowPopover as any]}>
+        <View style={inline ? s.inlineMenu : [s.menu, shadowPopover]}>
           {options.map((o) => (
             <Pressable key={o.key} onPress={() => { onChange(o.key); setOpen(false); }}
               style={({ hovered }: any) => [{ paddingHorizontal: space(3), paddingVertical: space(2.25), flexDirection: 'row', alignItems: 'center', gap: 8 }, hovered && { backgroundColor: colors.surfaceAlt }]}>
@@ -222,9 +230,9 @@ export function Select<T extends string>({ value, options, onChange, placeholder
 
 /** Segmented tab tokens (shared by every nested tab bar). */
 export const segment = {
-  track: '#EEF2F7', trackLine: '#E2E8F0', hover: 'rgba(15,23,42,0.05)',
-  activeBg: '#FFFFFF', activeText: colors.navy, activeIcon: colors.accent, idle: '#64748B',
-  radiusTrack: 10, radiusItem: 8, height: 34,
+  track: tint.neutral.bg, trackLine: colors.border, hover: colors.soft,
+  activeBg: colors.surface, activeText: colors.navy, activeIcon: colors.accent, idle: colors.muted,
+  radiusTrack: radius.md, radiusItem: radius.sm, height: 38,
 };
 export interface TabItem<T extends string> { key: T; label: string; icon?: IconName; count?: number; accessibilityLabel?: string }
 
@@ -355,7 +363,7 @@ export function IconBadge({ name, color = colors.accent, size = 40 }: { name: Ic
 export function Avatar({ name, size = 36, light }: { name?: string; size?: number; light?: boolean }) {
   const ini = (name ?? '?').split(/\s+/).map((w) => w[0]).filter(Boolean).slice(0, 2).join('').toUpperCase();
   return (
-    <View style={{ width: size, height: size, borderRadius: size / 2, alignItems: 'center', justifyContent: 'center', backgroundColor: light ? '#E8EEF7' : colors.accent }}>
+    <View style={{ width: size, height: size, borderRadius: size / 2, alignItems: 'center', justifyContent: 'center', backgroundColor: light ? colors.soft : colors.accent }}>
       <Text style={{ color: light ? colors.navy : '#fff', fontWeight: '600', fontSize: size * 0.36 }}>{ini}</Text>
     </View>
   );
@@ -369,7 +377,7 @@ export function Skeleton({ width = '100%', height = 14, r = radius.sm, style }: 
     loop.start();
     return () => loop.stop();
   }, [o]);
-  return <Animated.View style={[{ width: width as any, height, borderRadius: r, backgroundColor: '#E5EBF3', opacity: o }, style]} />;
+  return <Animated.View style={[{ width: width as any, height, borderRadius: r, backgroundColor: colors.border, opacity: o }, style]} />;
 }
 
 /** Placeholder while data loads: a few skeleton rows inside a card. */
@@ -388,7 +396,7 @@ export function Spinner() {
 export function ErrorView({ error, onRetry }: { error: ApiError | Error; onRetry?: () => void }) {
   const e = error as ApiError;
   return (
-    <Banner kind="danger" title={e.message || 'Something went wrong'}
+    <Banner kind="danger" title={e.message ? formatDatesInText(e.message) : 'Something went wrong'}
       action={onRetry ? <Button small kind="secondary" title="Try again" icon="rotate-cw" onPress={onRetry} /> : undefined}>
       {e.code ? <Text style={{ color: colors.muted, fontSize: 12, fontFamily: font.mono }}>{`${e.code}${e.correlationId ? `  ·  ref ${e.correlationId}` : ''}`}</Text> : null}
     </Banner>
@@ -420,14 +428,14 @@ export function EnvBanner() {
 export function Dialog({ open, onClose, title, children, footer, width = 520 }: { open: boolean; onClose: () => void; title: string; children: React.ReactNode; footer?: React.ReactNode; width?: number }) {
   return (
     <Modal visible={open} transparent animationType="none" onRequestClose={onClose}>
-      <Pressable onPress={onClose} style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.45)', alignItems: 'center', justifyContent: 'center', padding: space(4) }}>
-        <Pressable onPress={() => undefined} style={[{ width: '100%', maxWidth: width, backgroundColor: '#fff', borderRadius: radius.xl, borderWidth: 1, borderColor: colors.border }, shadowPopover as any]}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', padding: space(5), paddingBottom: space(3) }}>
-            <Text style={{ flex: 1, fontSize: 16, fontWeight: '600', color: colors.text }}>{title}</Text>
+      <Pressable onPress={onClose} style={s.dialogBackdrop}>
+        <Pressable onPress={() => undefined} style={[s.dialog, { maxWidth: width }]}>
+          <View style={s.dialogHeader}>
+            <Text accessibilityRole="header" style={s.dialogTitle}>{title}</Text>
             <IconButton icon="x" label="Close" onPress={onClose} />
           </View>
-          <View style={{ paddingHorizontal: space(5), paddingBottom: space(5) }}>{children}</View>
-          {footer ? <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: space(2), padding: space(4), borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.surfaceAlt, borderBottomLeftRadius: radius.xl, borderBottomRightRadius: radius.xl }}>{footer}</View> : null}
+          <ScrollView style={s.dialogScroll} contentContainerStyle={s.dialogBody} keyboardShouldPersistTaps="handled" nestedScrollEnabled>{children}</ScrollView>
+          {footer ? <View style={s.dialogFooter}>{footer}</View> : null}
         </Pressable>
       </Pressable>
     </Modal>
@@ -446,42 +454,60 @@ export function ConfirmDialog({ open, title, message, confirmText = 'Confirm', d
 // ------------------------------------------------------------------ styles
 export const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: space(6), paddingBottom: space(14) },
-  card: { backgroundColor: colors.card, borderRadius: radius.lg, padding: space(4), marginBottom: space(3), borderWidth: 1, borderColor: colors.border, ...shadow } as any,
-  title: { fontSize: 15, fontWeight: '600', color: colors.text, letterSpacing: -0.1 },
-  pageTitle: { fontSize: 22, fontWeight: '600', color: colors.text, letterSpacing: -0.3 },
-  eyebrow: { fontSize: 12, fontWeight: '600', color: colors.accent, marginBottom: 4 },
-  body: { fontSize: 14, color: colors.text, lineHeight: 21 },
-  muted: { fontSize: 13, color: colors.muted, lineHeight: 19 },
+  content: { paddingHorizontal: gutter, paddingTop: space(6), paddingBottom: space(10) },
+  card: { backgroundColor: colors.card, borderRadius: radius.lg, padding: space(4), marginBottom: space(3), borderWidth: 1, borderColor: colors.border, ...shadow },
+  title: { fontFamily: font.heading, fontSize: 16, fontWeight: '700', color: colors.text },
+  pageHeader: { marginBottom: space(5), paddingBottom: space(5), borderBottomWidth: 1, borderBottomColor: colors.border },
+  pageHeaderRow: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: space(4), flexWrap: 'wrap' },
+  pageHeaderCompact: { flexDirection: 'column', alignItems: 'stretch', flexWrap: 'nowrap' },
+  pageHeading: { flexGrow: 1, flexShrink: 1, flexBasis: 260, minWidth: 0 },
+  pageActions: { flexDirection: 'row', maxWidth: '100%', gap: space(2), alignItems: 'center', flexWrap: 'wrap' },
+  pageTitle: { fontFamily: font.heading, fontSize: 32, lineHeight: 39, fontWeight: '800', color: colors.primary, letterSpacing: -0.8 },
+  compactPageTitle: { fontSize: 27, lineHeight: 34, letterSpacing: -0.55 },
+  pageSubtitle: { fontFamily: font.family, fontSize: 14, color: colors.muted, lineHeight: 21, marginTop: space(1.5), maxWidth: 720 },
+  eyebrow: { fontFamily: font.family, fontSize: 12, fontWeight: '600', color: colors.accent, marginBottom: space(1.5) },
+  body: { fontFamily: font.family, fontSize: 14, color: colors.text, lineHeight: 22 },
+  muted: { fontFamily: font.family, fontSize: 13, color: colors.muted, lineHeight: 19 },
   sectionHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: space(3), gap: space(3) },
-  sectionTitle: { fontSize: 14, fontWeight: '600', color: colors.text, letterSpacing: -0.1 },
-  badge: { flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderRadius: radius.sm, paddingHorizontal: 7, paddingVertical: 2, alignSelf: 'flex-start' },
-  badgeText: { fontSize: 11.5, fontWeight: '600' },
+  sectionTitle: { fontFamily: font.heading, fontSize: 16, fontWeight: '700', color: colors.text },
+  badge: { flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderRadius: radius.pill, paddingHorizontal: space(2), paddingVertical: 3, alignSelf: 'flex-start', maxWidth: '100%' },
+  badgeText: { flexShrink: 1, fontSize: 11.5, fontWeight: '600' },
   row: { flexDirection: 'row', alignItems: 'center', gap: space(2), flexWrap: 'wrap' },
   kv: { flexDirection: 'row', paddingVertical: 5, gap: space(3) },
-  kvKey: { width: 140, color: colors.muted, fontSize: 13 },
-  kvVal: { flex: 1, color: colors.text, fontSize: 13, fontWeight: '500' },
-  btn: { flexDirection: 'row', gap: 7, paddingHorizontal: space(4), height: 38, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
-  btnSmall: { paddingHorizontal: space(3), height: 30, borderRadius: radius.sm + 1 },
+  kvKey: { width: 140, maxWidth: '45%', color: colors.muted, fontSize: 13 },
+  kvVal: { flex: 1, minWidth: 0, color: colors.text, fontSize: 13, fontWeight: '500' },
+  btn: { flexDirection: 'row', gap: space(2), paddingHorizontal: space(4), paddingVertical: space(1.5), minHeight: controlHeight,
+    maxWidth: '100%', borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
+  btnSmall: { paddingHorizontal: space(3), minHeight: 36 },
   btnSecondary: {},
-  btnText: { fontWeight: '600', fontSize: 13.5 },
-  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: space(3), height: 30, backgroundColor: colors.card },
-  chipOn: { backgroundColor: colors.soft, borderColor: '#BFD3FB' },
+  btnText: { flexShrink: 1, fontFamily: font.family, fontWeight: '600', fontSize: 14, textAlign: 'center' },
+  btnTextSmall: { fontSize: 13 },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: space(3), minHeight: 34, backgroundColor: colors.card },
+  chipOn: { backgroundColor: colors.soft, borderColor: tint.info.line },
   chipText: { color: colors.text, fontSize: 12.5, fontWeight: '500' },
   chipCount: { fontSize: 11, fontWeight: '600', color: colors.muted, backgroundColor: colors.surfaceAlt, borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1, overflow: 'hidden' },
   center: { padding: space(8), alignItems: 'center', justifyContent: 'center' },
-  banner: { backgroundColor: '#0B1B33', paddingVertical: 3, alignItems: 'center' },
-  bannerText: { fontSize: 10, color: '#8EA2C6', letterSpacing: 0.6 },
-  stat: { flexGrow: 1, flexBasis: 150, backgroundColor: colors.card, borderRadius: radius.lg, padding: space(4), borderWidth: 1, borderColor: colors.border, ...shadow } as any,
-  statValue: { fontSize: 26, fontWeight: '600', color: colors.text, letterSpacing: -0.6, marginTop: space(2) },
+  banner: { backgroundColor: colors.navy, paddingVertical: 3, alignItems: 'center' },
+  bannerText: { fontSize: 10, color: colors.navyText, letterSpacing: 0.6 },
+  stat: { flexGrow: 1, flexBasis: 150, backgroundColor: colors.card, borderRadius: radius.lg, padding: space(4), borderWidth: 1, borderColor: colors.border, ...shadow },
+  statValue: { fontFamily: font.heading, fontSize: 27, fontWeight: '800', color: colors.text, letterSpacing: -0.6, marginTop: space(2), fontVariant: ['tabular-nums'] },
   statLabel: { fontSize: 12.5, color: colors.muted, fontWeight: '500', flexShrink: 1 },
-  input: { borderWidth: 1, borderColor: colors.borderStrong, borderRadius: radius.md, paddingHorizontal: space(3), height: 38, backgroundColor: '#fff', fontSize: 14, color: colors.text },
-  inputFocus: { borderColor: colors.accent, boxShadow: '0 0 0 3px rgba(37,99,235,0.15)' } as any,
-  search: { flexDirection: 'row', alignItems: 'center', gap: space(2), borderWidth: 1, borderColor: colors.borderStrong, borderRadius: radius.md, paddingHorizontal: space(3), height: 38, backgroundColor: '#fff' },
-  select: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderColor: colors.borderStrong, borderRadius: radius.md, paddingHorizontal: space(3), height: 38, backgroundColor: '#fff' },
-  menu: { position: 'absolute', top: 42, left: 0, right: 0, backgroundColor: '#fff', borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, paddingVertical: 4, zIndex: 100 } as any,
+  input: { borderWidth: 1, borderColor: colors.borderStrong, borderRadius: radius.md, paddingHorizontal: space(3), height: controlHeight, backgroundColor: colors.surface, fontFamily: font.family, fontSize: 14, color: colors.text },
+  inputFocus: { borderColor: colors.accent, boxShadow: `0 0 0 3px ${tint.info.line}` },
+  search: { flexDirection: 'row', alignItems: 'center', gap: space(2), borderWidth: 1, borderColor: colors.borderStrong, borderRadius: radius.md, paddingHorizontal: space(3), height: controlHeight, backgroundColor: colors.surface },
+  select: { flexDirection: 'row', alignItems: 'center', gap: space(2), borderWidth: 1, borderColor: colors.borderStrong, borderRadius: radius.md, paddingHorizontal: space(3), height: controlHeight, backgroundColor: colors.surface },
+  menu: { position: 'absolute', top: controlHeight + space(1), left: 0, right: 0, backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, paddingVertical: space(1), zIndex: 100 },
+  inlineMenu: { marginTop: space(1), backgroundColor: colors.surfaceAlt, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, paddingVertical: space(1) },
   th: { flexDirection: 'row', height: 38, alignItems: 'center', backgroundColor: colors.surfaceAlt, borderBottomWidth: 1, borderBottomColor: colors.border },
   thText: { fontSize: 11.5, fontWeight: '600', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.4 },
   tr: { flexDirection: 'row', minHeight: 52, alignItems: 'stretch', borderBottomWidth: 1, borderBottomColor: colors.border, paddingVertical: space(2) },
   td: { fontSize: 13.5, color: colors.text },
+  dialogBackdrop: { flex: 1, backgroundColor: 'rgba(20,33,58,0.55)', alignItems: 'center', justifyContent: 'center', padding: space(3) },
+  dialog: { width: '100%', maxHeight: '94%', backgroundColor: colors.surface, borderRadius: radius.xl, borderWidth: 1, borderColor: colors.border, ...shadowPopover },
+  dialogHeader: { flexDirection: 'row', alignItems: 'center', gap: space(2), padding: space(4), borderBottomWidth: 1, borderBottomColor: colors.border },
+  dialogTitle: { flex: 1, fontFamily: font.heading, fontSize: 18, fontWeight: '700', color: colors.text },
+  dialogScroll: { flexGrow: 0, flexShrink: 1 },
+  dialogBody: { padding: space(4) },
+  dialogFooter: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: space(2), padding: space(4), borderTopWidth: 1,
+    borderTopColor: colors.border, backgroundColor: colors.surfaceAlt, borderBottomLeftRadius: radius.xl, borderBottomRightRadius: radius.xl },
 });

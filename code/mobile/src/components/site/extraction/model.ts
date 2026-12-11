@@ -6,7 +6,7 @@
 //   Missing / Extraction failed apply to a whole document (required file absent, or the reader reported a problem)
 import { show } from '../../../lib/format';
 import { Row } from '../../../lib/types';
-import { colors } from '../../theme';
+import { colors, tint } from '../../theme';
 
 type IconName = import('../../ui').IconName;
 
@@ -14,7 +14,7 @@ export type FieldStatus = 'VERIFIED' | 'REVIEW' | 'EXTRACTED' | 'MISSING' | 'FAI
 export const FIELD_STATUS: Record<FieldStatus, { label: string; color: string; bg: string; line: string; icon: IconName }> = {
   VERIFIED: { label: 'Verified', color: '#0F766E', bg: '#ECF7F5', line: '#B7DFD9', icon: 'check-circle' },
   REVIEW: { label: 'Needs review', color: '#B45309', bg: '#FEF6E7', line: '#F8D9A8', icon: 'alert-triangle' },
-  EXTRACTED: { label: 'Extracted', color: '#2563EB', bg: '#EEF4FF', line: '#C3D5FB', icon: 'cpu' },
+  EXTRACTED: { label: 'Extracted', color: tint.info.fg, bg: tint.info.bg, line: tint.info.line, icon: 'cpu' },
   MISSING: { label: 'Missing', color: '#64748B', bg: '#F1F5F9', line: '#CBD5E1', icon: 'slash' },
   FAILED: { label: 'Extraction failed', color: '#DC2626', bg: '#FDEEEE', line: '#F6C4C4', icon: 'x-circle' },
 };

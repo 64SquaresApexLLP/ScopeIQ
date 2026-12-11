@@ -50,7 +50,11 @@ def reload(user: dict = Depends(require("ADMIN"))):
 def audit(site_id: str | None = None, entity_type: str | None = None, entity_id: str | None = None, limit: int = 200,
           user: dict = Depends(require("ADMIN", "REVIEWER", "ERICSSON"))):
     where = {k: v for k, v in {"SITE_ID": site_id, "ENTITY_TYPE": entity_type, "ENTITY_ID": entity_id}.items() if v}
-    return repo().select("AUDIT.AUDIT_LOG", where or None, order_by="EVENT_TS DESC", limit=limit)
+    if user["role"] == "ADMIN":
+        return repo().select("AUDIT.AUDIT_LOG", where or None, order_by="EVENT_TS DESC", limit=limit)
+    rows = repo().select("AUDIT.AUDIT_LOG", where or None,
+                         order_by="CASE WHEN ACTION = 'PROJECT_MESSAGE' THEN 1 ELSE 0 END, EVENT_TS DESC", limit=limit)
+    return [row for row in rows if row["ACTION"] != "PROJECT_MESSAGE"]
 
 
 @router.get("/logs/app")

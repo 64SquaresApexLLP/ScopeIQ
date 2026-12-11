@@ -79,7 +79,9 @@ def site_actions(site_id: str, limit: int = 50, user: dict = Depends(current_use
     check_site_scope(user, site_id)
     r = repo()
     names = _user_names(r)
-    rows = r.select("AUDIT.AUDIT_LOG", {"SITE_ID": site_id}, order_by="EVENT_TS DESC", limit=limit)
+    rows = r.select("AUDIT.AUDIT_LOG", {"SITE_ID": site_id},
+                    order_by="CASE WHEN ACTION = 'PROJECT_MESSAGE' THEN 1 ELSE 0 END, EVENT_TS DESC", limit=limit)
+    rows = [row for row in rows if row["ACTION"] != "PROJECT_MESSAGE"]
     wf_events = r.select("WF.WORKFLOW_EVENT", {"SITE_ID": site_id}, order_by="EVENT_TS DESC", limit=200)
     rfis_by_id = {x["RFI_ID"]: x for x in r.select("CORE.RFI", {"SITE_ID": site_id}) if x.get("RFI_ID")}
     redlines_by_id = {x["REDLINE_ID"]: x for x in r.select("CORE.REDLINE", {"SITE_ID": site_id}) if x.get("REDLINE_ID")}

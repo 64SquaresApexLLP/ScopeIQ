@@ -1,35 +1,38 @@
-// ScopeIQ design tokens. One place for colour, type, spacing, radius and elevation; every screen reads from here.
-// Palette: navy shell, blue for actions and active states, neutral surfaces for content.
+// Shared surfaces, typography and spacing for the ScopeIQ workspace.
 import { Platform } from 'react-native';
 
 export const colors = {
   // brand
-  primary: '#142B4A',      // navy: sidebar, headings that need weight
-  navy: '#142B4A',
-  navy2: '#1B3760',        // navy hover / active row in the sidebar
-  accent: '#2563EB',       // primary blue: actions, links, active states
-  accentHover: '#1D4ED8',
+  primary: '#172847',
+  navy: '#14213A',
+  navy2: '#263A61',
+  navyText: '#CAD5E8',
+  navyMuted: '#AABAD1',
+  navyBorder: 'rgba(216,228,250,0.15)',
+  accent: '#2B55D4',
+  accentHover: '#2043B5',
+  accentLight: '#A9C3FF',
   accent2: '#0F766E',      // teal (success family), used sparingly as a second accent
-  soft: '#EEF4FF',         // tint behind active / selected items
+  soft: '#EDF2FF',
   // surfaces
-  bg: '#EFF4FA',
+  bg: '#F3F5FA',
   card: '#FFFFFF',
   surface: '#FFFFFF',
-  surfaceAlt: '#F7F9FC',   // table header, inset panels
+  surfaceAlt: '#F6F8FC',
   // text
-  text: '#172B4D',
-  muted: '#64748B',
-  faint: '#94A3B8',
+  text: '#182641',
+  muted: '#53627A',
+  faint: '#6A7890',
   // lines
-  border: '#E2E8F0',
-  borderStrong: '#CBD5E1',
+  border: '#DEE5F0',
+  borderStrong: '#C1CDDF',
   // status
   ok: '#0F766E',
   warn: '#D97706',
   danger: '#DC2626',
-  info: '#2563EB',
+  info: '#2B55D4',
   red: '#B91C1C',
-  neutral: '#64748B',
+  neutral: '#53627A',
 };
 
 /** Soft status tints (background, text) for badges and banners. */
@@ -37,27 +40,29 @@ export const tint = {
   ok: { bg: '#E6F4F2', fg: '#0F766E', line: '#B7DFD9' },
   warn: { bg: '#FEF3E2', fg: '#B45309', line: '#F8D9A8' },
   danger: { bg: '#FDECEC', fg: '#B91C1C', line: '#F6C4C4' },
-  info: { bg: '#EAF1FE', fg: '#1D4ED8', line: '#C3D5FB' },
-  neutral: { bg: '#F1F5F9', fg: '#475569', line: '#E2E8F0' },
+  info: { bg: '#EDF2FF', fg: '#2346BD', line: '#C9D7FC' },
+  neutral: { bg: '#EEF1F7', fg: '#4E5D75', line: '#DEE5F0' },
 };
 
 export const font = {
   family: Platform.OS === 'web' ? 'Inter, "Segoe UI", system-ui, -apple-system, sans-serif' : undefined,
+  heading: Platform.OS === 'web' ? 'Manrope, Inter, "Segoe UI", system-ui, -apple-system, sans-serif' : undefined,
   mono: Platform.OS === 'web' ? '"JetBrains Mono", ui-monospace, Consolas, monospace' : 'monospace',
 };
 
-export const radius = { sm: 6, md: 8, lg: 10, xl: 12, pill: 999 };
+export const radius = { sm: 7, md: 10, lg: 14, xl: 18, pill: 999 };
 
-// Flat elevation: a hairline plus a very soft drop. No glow, no coloured shadows.
-export const shadow = { boxShadow: '0 1px 2px rgba(16,24,40,0.04)' } as const;
-export const shadowLift = { boxShadow: '0 1px 2px rgba(16,24,40,0.05), 0 4px 12px rgba(16,24,40,0.06)' } as const;
-export const shadowPopover = { boxShadow: '0 4px 6px rgba(16,24,40,0.05), 0 12px 32px rgba(16,24,40,0.12)' } as const;
+export const shadow = { boxShadow: '0 2px 4px rgba(20,33,58,0.035), 0 1px 2px rgba(20,33,58,0.03)' } as const;
+export const shadowLift = { boxShadow: '0 2px 4px rgba(20,33,58,0.05), 0 8px 24px rgba(20,33,58,0.08)' } as const;
+export const shadowPopover = { boxShadow: '0 4px 10px rgba(20,33,58,0.08), 0 18px 44px rgba(20,33,58,0.15)' } as const;
 
 // Gradients are retired from the design. Kept as a function so existing callers still work: it returns a flat colour.
 export const gradient = (from: string, _to?: string, _deg?: number) => ({ backgroundColor: from } as any);
 export const brandGradient = { backgroundColor: colors.navy } as any;
 
 export const space = (n: number) => n * 4;
+export const gutter = Platform.select({ web: 'clamp(16px, 2.5vw, 36px)' as unknown as number, default: space(4) });
+export const controlHeight = 44;
 
 const STATUS: Record<string, string> = {
   OPEN: colors.danger, CONFIRMED: colors.warn, REDLINED: colors.info, RFI_RAISED: colors.info, BOM_ADJUSTED: colors.info,

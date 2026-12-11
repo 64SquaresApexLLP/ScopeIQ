@@ -165,7 +165,7 @@ export function ProviderReview({ siteId }: { siteId: string }) {
         {actions.length ? (
           <>
             <Text style={{ fontSize: 13, color: colors.muted }}>
-              {reviewing ? 'Agree to the scope of work and BOM, or ask for changes.' : 'Something to change in the drawings or the BOM? Tell us what and why.'}
+              {reviewing ? 'Review the scope of work and BOM, then send to RF Engineer or ask for changes.' : 'Something to change in the drawings or the BOM? Tell us what and why.'}
             </Text>
             <View style={{ marginTop: space(1) }}>
               <WorkflowActions actions={actions} endpoint={`/workflow/SITE_SCOPING/${siteId}/transition`} entity="SITE_SCOPING"

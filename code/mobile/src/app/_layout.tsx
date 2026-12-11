@@ -3,7 +3,7 @@ import { StatusBar } from 'expo-status-bar';
 import React from 'react';
 import { View } from 'react-native';
 import { ErrorBoundary } from '../components/ErrorBoundary';
-import { colors } from '../components/theme';
+import { colors, font } from '../components/theme';
 import { EnvBanner, Loading } from '../components/ui';
 import { AuthProvider, useAuth } from '../lib/auth';
 import { installWebStyles } from '../lib/webStyles';
@@ -16,10 +16,10 @@ function RootStack() {
   return (
     <Stack
       screenOptions={{
-        headerStyle: { backgroundColor: '#fff' },
+        headerStyle: { backgroundColor: colors.surface },
         headerTintColor: colors.text,
         headerShadowVisible: false,
-        headerTitleStyle: { fontWeight: '600' as any, fontSize: 16 },
+        headerTitleStyle: { fontFamily: font.heading, fontWeight: '700', fontSize: 17 },
         contentStyle: { backgroundColor: colors.bg },
       }}
     >

@@ -3,11 +3,12 @@
 import { Feather } from '@expo/vector-icons';
 import { router, usePathname } from 'expo-router';
 import React, { useState } from 'react';
-import { Modal, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../lib/auth';
 import { clean, roleLabel } from '../lib/format';
 import { useApi } from '../lib/useApi';
-import { colors, radius, shadowPopover, space } from './theme';
+import { colors, controlHeight, font, gutter, radius, shadow, shadowPopover, space } from './theme';
 import { Avatar } from './ui';
 
 type IconName = React.ComponentProps<typeof Feather>['name'];
@@ -20,6 +21,11 @@ function useNavItems(): NavItem[] {
   const isAe = user?.role === 'AE_ENGINEER';
   const isAdmin = user?.role === 'ADMIN';
   const items: NavItem[] = [];
+  if (user?.role === 'PROJECT_MANAGER') {
+    items.push({ name: 'scheduling', href: '/(tabs)/scheduling', icon: 'calendar', label: 'Timeline' });
+    items.push({ name: 'inbox', href: '/(tabs)/inbox', icon: 'inbox', label: 'Inbox' });
+    return items;
+  }
   if (user?.role === 'RF_ENGINEER') {
     items.push({ name: 'sites', href: '/(tabs)/sites', icon: 'map-pin', label: 'Sites' });
     items.push({ name: 'inbox', href: '/(tabs)/inbox', icon: 'inbox', label: 'Inbox' });
@@ -27,6 +33,7 @@ function useNavItems(): NavItem[] {
   }
   if (user?.role === 'CX_SP') {
     items.push({ name: 'index', href: '/(tabs)', icon: 'map-pin', label: 'Sites' });
+    items.push({ name: 'scheduling', href: '/(tabs)/scheduling', icon: 'calendar', label: 'Timeline' });
     items.push({ name: 'inbox', href: '/(tabs)/inbox', icon: 'inbox', label: 'Inbox' });
     return items;
   }
@@ -38,7 +45,8 @@ function useNavItems(): NavItem[] {
   if (isAe) items.push({ name: 'sites', href: '/(tabs)/sites', icon: 'map-pin', label: 'Sites' });
   if (isAdmin || isAe) items.push({ name: 'rfis', href: '/(tabs)/rfis', icon: 'edit-3', label: 'Redlines & RFIs' });
   else items.push({ name: 'rfis', href: '/(tabs)/rfis', icon: 'help-circle', label: 'RFI' });
-  if (!isAe) items.push({ name: 'inbox', href: '/(tabs)/inbox', icon: 'inbox', label: 'Inbox' });
+  if (isAdmin || user?.role === 'SCOPER') items.push({ name: 'scheduling', href: '/(tabs)/scheduling', icon: 'calendar', label: 'Timeline' });
+  items.push({ name: 'inbox', href: '/(tabs)/inbox', icon: 'inbox', label: 'Inbox' });
   if (isAdmin || isAe) items.push({ name: 'sharepoint', href: '/(tabs)/sharepoint', icon: 'upload-cloud', label: 'SharePoint' });
   if (isAdmin) items.push({ name: 'admin', href: '/(tabs)/admin', icon: 'settings', label: 'Admin' });
   return items;
@@ -65,13 +73,13 @@ function Logo({ compact, onPress }: { compact?: boolean; onPress?: () => void })
   return (
     <Pressable onPress={onPress ?? (() => router.replace('/(tabs)'))} accessibilityRole="button" accessibilityLabel={compact ? 'Expand navigation menu' : 'Collapse navigation menu'}
       style={({ hovered }: any) => ({ flexDirection: 'row', alignItems: 'center', justifyContent: compact ? 'center' : 'flex-start', gap: 10, opacity: hovered ? 0.9 : 1 })}>
-      <View style={{ width: 30, height: 30, borderRadius: 7, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' }}>
-        <Feather name="radio" size={16} color="#fff" />
+      <View style={shell.brandMark}>
+        <Feather name="radio" size={17} color="#fff" />
       </View>
       {!compact ? (
         <View>
-          <Text style={{ color: '#fff', fontSize: 16, fontWeight: '600', letterSpacing: -0.2 }}>ScopeIQ</Text>
-          <Text style={{ color: 'rgba(203,213,225,0.7)', fontSize: 10.5, fontWeight: '500', letterSpacing: 0.3 }}>Cell-site scoping</Text>
+          <Text style={[shell.brandName, { color: '#fff' }]}>ScopeIQ</Text>
+          <Text style={{ color: colors.navyMuted, fontSize: 11, fontWeight: '500', letterSpacing: 0.2 }}>Cell-site scoping</Text>
         </View>
       ) : null}
     </Pressable>
@@ -82,17 +90,17 @@ function SidebarNav({ compact, onNavigate }: { compact?: boolean; onNavigate?: (
   const items = useNavItems();
   const pathname = usePathname();
   return (
-    <View style={{ gap: 2 }}>
-      {!compact ? <Text style={{ color: 'rgba(148,163,184,0.85)', fontSize: 10.5, fontWeight: '600', letterSpacing: 0.8, textTransform: 'uppercase', paddingHorizontal: space(3), marginBottom: space(2) }}>Workspace</Text> : null}
+    <View style={{ gap: space(1) }}>
+      {!compact ? <Text style={shell.navLabel}>Workspace</Text> : null}
       {items.map((item) => {
         const on = isActive(item, pathname);
         return (
           <Pressable key={item.name} onPress={() => { onNavigate?.(); router.replace(item.href as any); }} accessibilityRole="link" accessibilityLabel={item.label} accessibilityState={{ selected: on }}
-            style={({ hovered, pressed }: any) => ({ flexDirection: 'row', alignItems: 'center', justifyContent: compact ? 'center' : 'flex-start', gap: 10, height: 36, paddingHorizontal: compact ? 0 : space(3), borderRadius: radius.md,
-              backgroundColor: on ? colors.navy2 : hovered ? 'rgba(255,255,255,0.05)' : 'transparent', opacity: pressed ? 0.85 : 1 })}>
-            {on ? <View style={{ position: 'absolute', left: 0, top: 9, bottom: 9, width: 3, borderRadius: 2, backgroundColor: '#60A5FA' }} /> : null}
-            <Feather name={item.icon} size={16} color={on ? '#fff' : 'rgba(203,213,225,0.75)'} />
-            {!compact ? <Text style={{ color: on ? '#fff' : 'rgba(226,232,240,0.82)', fontSize: 13.5, fontWeight: on ? '600' : '500' }}>{item.label}</Text> : null}
+            style={({ hovered, pressed }: any) => [shell.navItem, compact && shell.compactNavItem,
+              on ? shell.activeNavItem : (hovered || pressed) && shell.hoverNavItem]}>
+            {on ? <View style={shell.navMarker} /> : null}
+            <Feather name={item.icon} size={17} color={on ? colors.accentLight : colors.navyText} />
+            {!compact ? <Text style={[shell.navText, on && { color: '#fff', fontWeight: '700' }]}>{item.label}</Text> : null}
           </Pressable>
         );
       })}
@@ -104,25 +112,26 @@ function SidebarFooter({ compact }: { compact?: boolean }) {
   const { user } = useAuth();
   if (!user) return null;
   return (
-    <View style={{ borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.08)', paddingTop: space(3), paddingHorizontal: compact ? 0 : space(2), flexDirection: 'row', alignItems: 'center', justifyContent: compact ? 'center' : 'flex-start', gap: 10 }}>
-      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#34D399' }} />
-      {!compact ? <Text style={{ color: 'rgba(203,213,225,0.75)', fontSize: 12 }} numberOfLines={1}>Connected to ScopeIQ API</Text> : null}
+    <View style={shell.sidebarFooter}>
+      <View style={[shell.connection, compact && shell.compactConnection]}>
+        <View style={shell.connectionDot} />
+        {!compact ? <Text style={shell.connectionText}>Connected to ScopeIQ API</Text> : null}
+      </View>
     </View>
   );
 }
 
 function Bell() {
   const { user } = useAuth();
-  const canInbox = user?.role !== 'AE_ENGINEER';
-  const inbox = useApi<any[]>(canInbox ? '/workflow/inbox?limit=99' : null);
-  if (!canInbox) return null;
+  const inbox = useApi<any[]>(user ? '/workflow/inbox?limit=99' : null);
+  if (!user) return null;
   const n = inbox.data?.length ?? 0;
   return (
     <Pressable onPress={() => router.replace('/(tabs)/inbox')} accessibilityRole="button" accessibilityLabel={`Notifications, ${n} unread`}
-      style={({ hovered }: any) => ({ width: 36, height: 36, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: hovered ? colors.surfaceAlt : 'transparent' })}>
-      <Feather name="bell" size={17} color={colors.muted} />
+      style={({ hovered, pressed }: any) => [shell.headerControl, (hovered || pressed) && shell.activeHeaderControl]}>
+      <Feather name="bell" size={18} color={colors.text} />
       {n > 0 ? (
-        <View style={{ position: 'absolute', top: 2, left: 19, minWidth: 18, height: 16, paddingHorizontal: 4, borderRadius: 8, backgroundColor: colors.danger, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#fff' }}>
+        <View style={shell.notificationCount}>
           <Text style={{ color: '#fff', fontSize: 9, fontWeight: '700' }}>{n > 99 ? '99+' : n}</Text>
         </View>
       ) : null}
@@ -137,25 +146,26 @@ function UserMenu({ compact }: { compact?: boolean }) {
   const name = user.name || roleLabel(user.role);
   return (
     <View style={{ zIndex: 20 }}>
-      <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button" accessibilityLabel="Account menu"
-        style={({ hovered }: any) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 6, paddingRight: 8, height: 40, borderRadius: radius.md, backgroundColor: hovered || open ? colors.surfaceAlt : 'transparent' })}>
-        <Avatar name={name} size={30} />
+      <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button" accessibilityLabel="Account menu" accessibilityState={{ expanded: open }}
+        style={({ hovered, pressed }: any) => [shell.account, (hovered || pressed || open) && shell.activeHeaderControl]}>
+        <Avatar name={name} size={30} light />
         {!compact ? (
-          <View>
+          <View style={shell.accountText}>
             <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600' }} numberOfLines={1}>{name}</Text>
-            <Text style={{ color: colors.muted, fontSize: 11.5 }}>{roleLabel(user.role)}</Text>
+            <Text style={{ color: colors.muted, fontSize: 11.5 }} numberOfLines={1}>{roleLabel(user.role)}</Text>
           </View>
         ) : null}
         <Feather name="chevron-down" size={14} color={colors.muted} />
       </Pressable>
       {open ? (
-        <View style={[{ position: 'absolute', right: 0, top: 46, width: 220, backgroundColor: '#fff', borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, paddingVertical: 6 }, shadowPopover as any]}>
+        <View style={shell.accountMenu}>
           <View style={{ paddingHorizontal: space(3), paddingVertical: space(2), borderBottomWidth: 1, borderBottomColor: colors.border, marginBottom: 4 }}>
             <Text style={{ fontSize: 13, fontWeight: '600', color: colors.text }}>{name}</Text>
             <Text style={{ fontSize: 12, color: colors.muted }}>{clean(user.organisation) || roleLabel(user.role)}</Text>
           </View>
           {[{ icon: 'user' as IconName, label: 'Profile', go: () => router.replace('/(tabs)/more') }, { icon: 'log-out' as IconName, label: 'Sign out', go: () => void logout() }].map((m) => (
-            <Pressable key={m.label} onPress={() => { setOpen(false); m.go(); }} style={({ hovered }: any) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: space(3), height: 34, backgroundColor: hovered ? colors.surfaceAlt : 'transparent' })}>
+            <Pressable key={m.label} onPress={() => { setOpen(false); m.go(); }} accessibilityRole="button"
+              style={({ hovered, pressed }: any) => [shell.accountAction, (hovered || pressed) && shell.activeHeaderControl]}>
               <Feather name={m.icon} size={15} color={colors.muted} />
               <Text style={{ fontSize: 13.5, color: colors.text }}>{m.label}</Text>
             </Pressable>
@@ -168,24 +178,24 @@ function UserMenu({ compact }: { compact?: boolean }) {
 
 function TopBar({ onMenu, narrow }: { crumbs?: Crumb[]; onMenu?: () => void; narrow: boolean }) {
   return (
-    <View style={{ height: 60, flexDirection: 'row', alignItems: 'center', gap: space(3), paddingHorizontal: narrow ? space(3) : space(6), backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: colors.border, zIndex: 10 }}>
+    <View style={[shell.topBar, narrow && shell.compactTopBar]}>
       {onMenu ? (
-        <Pressable onPress={onMenu} accessibilityRole="button" accessibilityLabel="Open navigation" style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
+        <Pressable onPress={onMenu} accessibilityRole="button" accessibilityLabel="Open navigation"
+          style={({ hovered, pressed }: any) => [shell.headerControl, (hovered || pressed) && shell.activeHeaderControl]}>
           <Feather name="menu" size={20} color={colors.text} />
         </Pressable>
       ) : null}
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text, letterSpacing: -0.2 }} numberOfLines={1}>ScopeIQ</Text>
+      <View style={shell.topBrand}>
+        <Text style={shell.brandName} numberOfLines={1}>ScopeIQ</Text>
       </View>
       <Bell />
-      <View style={{ width: 1, height: 24, backgroundColor: colors.border }} />
       <UserMenu compact={narrow} />
     </View>
   );
 }
 
 /** Wraps a page with the sidebar and the top bar. `crumbs` overrides the breadcrumb (for detail pages). */
-export function AppShell({ children, crumbs }: { children: React.ReactNode; crumbs?: Crumb[] }) {
+export function AppShell({ children, crumbs, insetTop = true }: { children: React.ReactNode; crumbs?: Crumb[]; insetTop?: boolean }) {
   const { width } = useWindowDimensions();
   const narrow = width < 900;
   const [drawer, setDrawer] = useState(false);
@@ -203,18 +213,18 @@ export function AppShell({ children, crumbs }: { children: React.ReactNode; crum
   const sidebar = (onNavigate?: () => void, forceExpanded = false) => {
     const compact = !forceExpanded && !expanded;
     return (
-      <View style={{ width: compact ? 64 : 236, backgroundColor: colors.navy, paddingHorizontal: compact ? space(2) : space(3), paddingTop: space(5), paddingBottom: space(4), flex: narrow ? 1 : undefined }}>
-        <View style={{ paddingHorizontal: compact ? 0 : space(2), marginBottom: space(7) }}>
+      <View style={[shell.sidebar, compact && shell.compactSidebar, narrow && shell.drawerSidebar]}>
+        <View style={[shell.sidebarBrand, compact && { paddingHorizontal: 0 }]}>
           <Logo compact={compact} onPress={forceExpanded ? () => { onNavigate?.(); router.replace('/(tabs)'); } : toggleExpanded} />
         </View>
-        <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}><SidebarNav compact={compact} onNavigate={onNavigate} /></ScrollView>
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: space(3) }} showsVerticalScrollIndicator={false}><SidebarNav compact={compact} onNavigate={onNavigate} /></ScrollView>
         <SidebarFooter compact={compact} />
       </View>
     );
   };
 
   return (
-    <View style={{ flex: 1, flexDirection: 'row', backgroundColor: colors.bg }}>
+    <SafeAreaView edges={insetTop ? ['top', 'right', 'bottom', 'left'] : ['right', 'bottom', 'left']} style={shell.frame}>
       {!narrow ? sidebar() : null}
       <View style={{ flex: 1, minWidth: 0 }}>
         <TopBar crumbs={trail} narrow={narrow} onMenu={narrow ? () => setDrawer(true) : undefined} />
@@ -222,12 +232,55 @@ export function AppShell({ children, crumbs }: { children: React.ReactNode; crum
       </View>
       {narrow ? (
         <Modal visible={drawer} transparent animationType="none" onRequestClose={() => setDrawer(false)}>
-          <View style={{ flex: 1, flexDirection: 'row' }}>
-            <View style={{ width: 260 }}>{sidebar(() => setDrawer(false), true)}</View>
-            <Pressable style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.45)' }} onPress={() => setDrawer(false)} accessibilityLabel="Close navigation" />
-          </View>
+          <SafeAreaView style={shell.drawer}>
+            <View style={shell.drawerPanel}>{sidebar(() => setDrawer(false), true)}</View>
+            <Pressable style={shell.drawerShade} onPress={() => setDrawer(false)} accessibilityRole="button" accessibilityLabel="Close navigation" />
+          </SafeAreaView>
         </Modal>
       ) : null}
-    </View>
+    </SafeAreaView>
   );
 }
+
+const shell = StyleSheet.create({
+  frame: { flex: 1, flexDirection: 'row', backgroundColor: colors.surface },
+  topBar: { minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: space(3), paddingHorizontal: gutter,
+    paddingVertical: space(2), backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.border, zIndex: 10, ...shadow },
+  compactTopBar: { minHeight: 60, gap: space(2), paddingHorizontal: space(3) },
+  topBrand: { flex: 1, minWidth: 0 },
+  brandName: { fontFamily: font.heading, fontSize: 20, fontWeight: '800', color: colors.primary, letterSpacing: -0.45 },
+  brandMark: { width: 36, height: 36, borderRadius: radius.md, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
+  headerControl: { width: controlHeight, height: controlHeight, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border,
+    backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+  activeHeaderControl: { backgroundColor: colors.surfaceAlt },
+  notificationCount: { position: 'absolute', top: 3, right: 2, minWidth: 19, minHeight: 17, paddingHorizontal: 4,
+    borderRadius: radius.pill, backgroundColor: colors.danger, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: colors.surface },
+  account: { flexDirection: 'row', alignItems: 'center', gap: space(2), paddingHorizontal: space(2), minHeight: controlHeight,
+    borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
+  accountText: { minWidth: 0, maxWidth: 170 },
+  accountMenu: { position: 'absolute', right: 0, top: controlHeight + space(2), width: 228, backgroundColor: colors.surface,
+    borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, paddingVertical: space(1), ...shadowPopover },
+  accountAction: { flexDirection: 'row', alignItems: 'center', gap: space(3), paddingHorizontal: space(3), minHeight: controlHeight },
+  sidebar: { width: 244, backgroundColor: colors.navy, paddingHorizontal: space(3), paddingTop: space(4), paddingBottom: space(3) },
+  compactSidebar: { width: 68, paddingHorizontal: space(2) },
+  drawerSidebar: { width: '100%', flex: 1 },
+  sidebarBrand: { paddingHorizontal: space(2), paddingBottom: space(4), marginBottom: space(4), borderBottomWidth: 1, borderBottomColor: colors.navyBorder },
+  navLabel: { color: colors.navyMuted, fontSize: 11, fontWeight: '700', letterSpacing: 0.9, textTransform: 'uppercase',
+    paddingHorizontal: space(3), marginBottom: space(2) },
+  navItem: { flexDirection: 'row', alignItems: 'center', gap: space(3), minHeight: controlHeight, paddingHorizontal: space(3),
+    paddingVertical: space(1), borderRadius: radius.md },
+  compactNavItem: { justifyContent: 'center', paddingHorizontal: 0 },
+  activeNavItem: { backgroundColor: colors.navy2 },
+  hoverNavItem: { backgroundColor: 'rgba(216,228,250,0.09)' },
+  navMarker: { position: 'absolute', left: 3, top: 12, bottom: 12, width: 2, borderRadius: radius.pill, backgroundColor: colors.accentLight },
+  navText: { flexShrink: 1, color: colors.navyText, fontSize: 13.5, fontWeight: '500' },
+  sidebarFooter: { paddingTop: space(3), borderTopWidth: 1, borderTopColor: colors.navyBorder },
+  connection: { flexDirection: 'row', alignItems: 'center', minHeight: 40, gap: space(2.5), paddingHorizontal: space(3),
+    borderRadius: radius.md, backgroundColor: 'rgba(216,228,250,0.07)', borderWidth: 1, borderColor: colors.navyBorder },
+  compactConnection: { justifyContent: 'center', paddingHorizontal: 0 },
+  connectionDot: { width: 7, height: 7, borderRadius: radius.pill, backgroundColor: '#60E6BB' },
+  connectionText: { flexShrink: 1, color: colors.navyText, fontSize: 11.5 },
+  drawer: { flex: 1, flexDirection: 'row' },
+  drawerPanel: { width: 280, maxWidth: '86%' },
+  drawerShade: { flex: 1, backgroundColor: 'rgba(20,33,58,0.57)' },
+});
