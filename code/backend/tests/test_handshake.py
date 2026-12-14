@@ -1,4 +1,4 @@
-"""The workflow of the guide over the API: BOM revision locked -> service provider handshake (agree / request changes) -> final approval, and the
+"""The workflow of the guide over the API: service provider review, RF Engineer approval and Admin lock, and the
 service provider's limited view. On a database of its own, so no sample data is needed."""
 import pytest
 from fastapi.testclient import TestClient
@@ -37,33 +37,44 @@ def _rev(site, no):
     return get_repository().get("CORE.BOM_REVISION", BOM_REV_ID=f"{site}-REV{no}")
 
 
-def test_the_bom_goes_to_the_provider_then_to_final_approval(client):
-    """Reviewer sends the locked revision to the provider; the provider agrees or asks for changes (which make the next revision); only then does
-    Admin / Ericsson give final approval, which locks the latest generated revision and never touches REV 0."""
+def test_the_bom_goes_to_the_provider_then_to_rf_approval_and_admin_lock(client):
     site = "TXFB0001"
     _site(site, SP_COMPANIES["sp_prairie"], "IN_REVIEW")
     _revision(site, 0, "TOOL_REV0", "RECEIVED", True)
     _revision(site, 1, "GENERATED", "DRAFT", False)
-    scoper, reviewer, sp, other, admin = (login(client, w) for w in ("scoper1", "reviewer1", "sp_prairie", "sp_brazos", "admin"))
+    scoper, reviewer, sp, other, admin, rf = (
+        login(client, w) for w in ("scoper1", "reviewer1", "sp_prairie", "sp_brazos", "admin", "rf_engineer")
+    )
     step = lambda h, action, **kw: client.post(f"/workflow/SITE_SCOPING/{site}/transition", json={"action": action, **kw}, headers=h)
     inbox = lambda h: [n for n in client.get("/workflow/inbox", headers=h).json() if n["SITE_ID"] == site]
     words = "Move the Gamma RRU to position 2 - the platform has no room"
 
     assert step(scoper, "SUBMIT_TO_SP").status_code == 403 and step(sp, "SUBMIT_TO_SP").status_code == 403
-    assert step(reviewer, "SUBMIT_TO_SP").status_code == 200                                 # the handshake starts
-    assert _rev(site, 1)["STATUS"] == "SP_REVIEW" and _rev(site, 1)["LOCKED"]                # what the provider reviews cannot change under it
+    assert step(admin, "SUBMIT_TO_SP").status_code == 200
+    assert _rev(site, 1)["STATUS"] == "SP_REVIEW" and not _rev(site, 1)["LOCKED"]
+    assert client.get(f"/sites/{site}/handshake", headers=admin).json()["bom_editable"] is False
     assert inbox(sp) and not inbox(other)                                                    # its own provider is told, and only that one
     assert step(admin, "APPROVE_FBA").status_code == 409                                     # not before the provider has answered
+    assert step(admin, "AGREE").status_code == 403                                          # only the assigned provider can send it to RF
 
     assert step(other, "REQUEST_CHANGES", reason_code="RC-SP-REQUEST", comment="x").status_code == 403
     assert step(sp, "REQUEST_CHANGES").status_code == 400                                    # a reason and its own words
     assert step(sp, "REQUEST_CHANGES", reason_code="RC-SP-REQUEST", comment=words).status_code == 200
     assert _rev(site, 1)["STATUS"] == "SP_CHANGES_REQUESTED"                                 # next revision required
     _revision(site, 2, "GENERATED", "DRAFT", False)                                          # the next run makes REV 2
-    assert step(scoper, "SUBMIT_REVIEW").status_code == 200 and step(reviewer, "SUBMIT_TO_SP").status_code == 200
+    assert step(scoper, "SUBMIT_REVIEW").status_code == 200 and step(admin, "SUBMIT_TO_SP").status_code == 200
 
     assert step(sp, "AGREE").status_code == 200 and _rev(site, 2)["STATUS"] == "SP_AGREED"   # no reason needed to agree
-    assert step(reviewer, "APPROVE_FBA").status_code == 403 and step(sp, "APPROVE_FBA").status_code == 403    # only Admin gives final approval
+    assert any("RF Engineer" in n["MESSAGE"] for n in inbox(rf))
+    assert step(admin, "APPROVE_RF").status_code == 403
+    assert step(admin, "APPROVE_FBA").status_code == 409
+    for path in (f"/bom/revisions/{site}-REV2/transition", f"/workflow/BOM_REVISION/{site}-REV2/transition"):
+        assert client.post(path, json={"action": "APPROVE_FBA"}, headers=admin).status_code == 409
+        assert client.post(path, json={"action": "APPROVE_FBA"}, headers=rf).status_code == 403
+    assert step(rf, "APPROVE_RF").status_code == 200
+    assert _rev(site, 2)["STATUS"] == "SP_AGREED" and not _rev(site, 2)["LOCKED"]
+    assert step(reviewer, "APPROVE_FBA").status_code == 403 and step(sp, "APPROVE_FBA").status_code == 403
+    assert step(rf, "APPROVE_FBA").status_code == 403
     assert step(admin, "REJECT_FBA").status_code == 400                                      # sending it back needs a reason and a comment
     assert step(admin, "APPROVE_FBA").status_code == 200
     assert _rev(site, 2)["STATUS"] == "FBA" and _rev(site, 2)["LOCKED"]
@@ -71,6 +82,10 @@ def test_the_bom_goes_to_the_provider_then_to_final_approval(client):
 
     history = client.get(f"/sites/{site}/handshake", headers=admin).json()["workflow_history"]
     assert any(h["COMMENT"] == words and h["ACTOR_USER_ID"] == "sp_prairie" for h in history)    # the provider's words are kept as written
+    assert [(h["ACTION"], h["ACTOR_ROLE"]) for h in history[-5:]] == [
+        ("SUBMIT_REVIEW", "SCOPER"), ("SUBMIT_TO_SP", "ADMIN"), ("AGREE", "CX_SP"),
+        ("APPROVE_RF", "RF_ENGINEER"), ("APPROVE_FBA", "ADMIN"),
+    ]
     assert any("approved" in n["MESSAGE"].lower() for n in inbox(sp))                                # final approval is told to the provider too
 
 
@@ -78,7 +93,7 @@ def test_each_role_is_offered_only_its_own_steps_and_the_provider_is_kept_out_of
     site = "TXRL0001"
     _site(site, SP_COMPANIES["sp_prairie"], "IN_SCOPING")
     _revision(site, 1, "GENERATED", "DRAFT", False)
-    sp, scoper, reviewer, admin = (login(client, w) for w in ("sp_prairie", "scoper1", "reviewer1", "admin"))
+    sp, scoper, reviewer, admin, rf = (login(client, w) for w in ("sp_prairie", "scoper1", "reviewer1", "admin", "rf_engineer"))
     steps = lambda h: [a["action"] for a in client.get(f"/sites/{site}/handshake", headers=h).json()["workflow_actions"]]
     offered = lambda h: sorted(a["action"] for a in client.get(f"/workflow/SITE_SCOPING/{site}/actions", headers=h).json()["actions"])
     go = lambda h, action: client.post(f"/workflow/SITE_SCOPING/{site}/transition", json={"action": action}, headers=h).status_code
@@ -89,7 +104,10 @@ def test_each_role_is_offered_only_its_own_steps_and_the_provider_is_kept_out_of
     assert go(reviewer, "SUBMIT_TO_SP") == 200
     assert offered(sp) == ["AGREE", "REQUEST_CHANGES"]                                       # the handshake: its two answers
     assert go(sp, "AGREE") == 200
-    assert offered(sp) == [] and "APPROVE_FBA" in steps(admin)                               # then it is Admin's
+    assert offered(sp) == [] and "APPROVE_RF" in steps(rf)
+    assert not {"APPROVE_RF", "APPROVE_FBA"} & set(steps(admin))
+    assert set(steps(admin)) >= {"RETURN_TO_SCOPER", "HOLD"}
+    assert go(rf, "APPROVE_RF") == 200 and "APPROVE_FBA" in steps(admin)
     assert client.post(f"/sites/{site}/assign-sp", json={"cx_sp": "Brazos"}, headers=admin).status_code == 403      # fixed once it is out for the handshake
 
     for path in (f"/sites/{site}/handshake", f"/sites/{site}/delta", f"/sites/{site}/estimate", "/pipeline/runs", "/redlines", "/rfis", "/discrepancies",
@@ -182,7 +200,9 @@ def test_a_provider_requests_changes_in_the_handshake_and_after_final_approval(c
     site = "TXRQ0001"
     _site(site, SP_COMPANIES["sp_prairie"], "IN_REVIEW")
     _revision(site, 1, "GENERATED", "DRAFT", False)
-    sp, other, scoper, reviewer, admin = (login(client, w) for w in ("sp_prairie", "sp_brazos", "scoper1", "reviewer1", "admin"))
+    sp, other, scoper, reviewer, admin, rf = (
+        login(client, w) for w in ("sp_prairie", "sp_brazos", "scoper1", "reviewer1", "admin", "rf_engineer")
+    )
     step = lambda h, action, **kw: client.post(f"/workflow/SITE_SCOPING/{site}/transition", json={"action": action, **kw}, headers=h)
     ask = lambda **kw: step(sp, "REQUEST_CHANGES", **kw)
     state = lambda: client.get(f"/sites/{site}", headers=admin).json()["site"]["WORKFLOW_STATE"]
@@ -198,7 +218,8 @@ def test_a_provider_requests_changes_in_the_handshake_and_after_final_approval(c
     _revision(site, 2, "GENERATED", "DRAFT", False)
     assert step(scoper, "SUBMIT_REVIEW").status_code == 200 and step(reviewer, "SUBMIT_TO_SP").status_code == 200
     assert step(sp, "AGREE").status_code == 200
-    assert ask(reason_code="RC-SP-REQUEST", comment="x").status_code == 409                   # it has agreed; the next answer is Admin's
+    assert ask(reason_code="RC-SP-REQUEST", comment="x").status_code == 409                   # it has agreed and sent to RF
+    assert step(rf, "APPROVE_RF").status_code == 200
     assert step(admin, "APPROVE_FBA").status_code == 200 and _rev(site, 2)["STATUS"] == "FBA"
     assert ask(reason_code="RC-SP-REQUEST", comment=words[1]).status_code == 200              # after approval
     assert state() == "REWORK" and _rev(site, 2)["STATUS"] == "FBA" and _rev(site, 2)["LOCKED"]     # the final revision is never touched
@@ -236,13 +257,15 @@ def test_service_providers_exist_only_as_companies_an_admin_created(client):
 
 
 def test_a_run_never_replaces_a_bom_that_is_out_for_approval(client):
-    """The workflow reference decides which states are closed to a run: with the provider, agreed and waiting for final approval, or approved."""
+    """The workflow blocks reruns while the BOM is with the provider, RF Engineer, or at the Admin lock stage."""
     from api.deps import pipeline
     from scopeiq.common.errors import WorkflowError
     from scopeiq.db.repository import get_repository
     r, svc = get_repository(), pipeline()
-    closed = {s["STATE"] for s in svc.ref.rows("workflow_states") if s["ENTITY_TYPE"] == "SITE_SCOPING" and (s["IS_LOCKED"] == "Y" or s["OWNER_ROLE"] not in ("SCOPER", "REVIEWER"))}
-    assert {"SP_HANDSHAKE", "SUBMITTED_FBA", "FBA_APPROVED"} <= closed and not closed & {"IN_SCOPING", "IN_REVIEW", "REWORK"}
+    closed = {s["STATE"] for s in svc.ref.rows("workflow_states") if s["ENTITY_TYPE"] == "SITE_SCOPING"
+              and svc.wf.is_out_for_approval(s["STATE"])}
+    assert {"SP_HANDSHAKE", "RF_REVIEW", "SUBMITTED_FBA", "FBA_APPROVED"} <= closed
+    assert not closed & {"IN_SCOPING", "IN_REVIEW", "REWORK"}
     r.insert("CORE.SITE", [{"SITE_ID": "TXRUN001", "SITE_NAME": "Run guard", "WORKFLOW_STATE": "SP_HANDSHAKE"}])
     svc.sites_dir.mkdir(parents=True, exist_ok=True)
     (svc.sites_dir / "TXRUN001").mkdir(exist_ok=True)

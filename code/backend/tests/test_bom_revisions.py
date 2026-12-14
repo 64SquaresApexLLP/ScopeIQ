@@ -150,6 +150,7 @@ def test_a_revision_that_was_sent_cannot_be_sent_again_until_the_next_one_exists
     assert client.post(f"/bom/sites/{site}/next-revision", headers=scoper).json()["REV_LABEL"] == "REV 2"
     assert step(scoper, "SUBMIT_REVIEW").status_code == 200 and step(reviewer, "SUBMIT_TO_SP").status_code == 200
     assert step(sp, "AGREE").status_code == 200
+    assert step(login(client, "rf_engineer"), "APPROVE_RF").status_code == 200
     assert step(login(client, "admin"), "APPROVE_FBA").status_code == 200
     detail = client.get(f"/sites/{site}/handshake", headers=login(client, "admin")).json()
     assert detail["selected_rev_status"] == "FBA" and detail["is_fba_locked"] and detail["bom_editable"] is False

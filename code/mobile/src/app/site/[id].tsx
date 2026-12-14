@@ -5,6 +5,7 @@ import { AppShell } from '../../components/NavBar';
 import { BomView } from '../../components/site/BomView';
 import { Discrepancies } from '../../components/site/Discrepancies';
 import { Handshake } from '../../components/site/Handshake';
+import type { HandshakeStage } from '../../components/site/Handshake';
 import { Overview } from '../../components/site/Overview';
 import { Pipeline } from '../../components/site/Pipeline';
 import { ProviderBom, ProviderDrawings, ProviderReview, ProviderScope } from '../../components/site/Provider';
@@ -32,8 +33,10 @@ const ALL_TABS: TabDef[] = [
 // A service provider is given the site, the final drawings, and from the handshake the scope of work and the BOM; none of the scoping work.
 const SP_TABS: Tab[] = ['overview', 'drawings', 'scope', 'bom'];
 
-function SiteHeader({ id, d }: { id: string; d: SiteDetail | null }) {
+function SiteHeader({ id, d, handshakeState }: { id: string; d: SiteDetail | null; handshakeState?: string }) {
   const site = d?.site ?? {};
+  const locked = handshakeState === 'FBA_APPROVED';
+  const state = locked ? 'Locked' : handshakeState ?? site.WORKFLOW_STATE;
   const where = [site.SITE_NAME, [site.CITY, site.STATE].filter(Boolean).join(', ')].filter(Boolean).join('  ·  ');
   const facts: { icon: IconName; text?: string }[] = [
     { icon: 'layers', text: site.STRUCTURE_TYPE },
@@ -45,7 +48,7 @@ function SiteHeader({ id, d }: { id: string; d: SiteDetail | null }) {
     <View style={{ backgroundColor: colors.surface, paddingHorizontal: gutter, paddingTop: space(5) }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: space(3), flexWrap: 'wrap' }}>
         <Text accessibilityRole="header" style={[s.pageTitle, s.compactPageTitle]}>{id}</Text>
-        {site.WORKFLOW_STATE ? <Badge text={site.WORKFLOW_STATE} color={colors.info} dot /> : null}
+        {state ? <Badge text={state} color={locked ? colors.ok : colors.info} dot /> : null}
         {site.STREAM ? <Badge text={site.STREAM} color={colors.neutral} /> : null}
       </View>
       <Text style={[s.muted, { marginTop: 4 }]}>{where || 'No location details'}</Text>
@@ -90,6 +93,8 @@ export default function Site() {
   }, [initial, isAe, isSp, isRf]);
   const activeTab: Tab = isAe ? 'redlines' : tab;
   const [key, setKey] = useState(0);
+  const [handshakeStage, setHandshakeStage] = useState<HandshakeStage | null>(null);
+  const handshakeState = activeTab === 'handshake' && handshakeStage?.siteId === id ? handshakeStage.state : undefined;
   const d = useApi<SiteDetail>(`/sites/${id}`);
 
   return (
@@ -97,7 +102,7 @@ export default function Site() {
       : [{ label: 'Sites', href: '/(tabs)/sites' }, { label: id }, { label: activeTab === 'pipeline' ? 'Pipeline run' : tabs.find((t) => t.key === activeTab)?.label ?? '' }]}>
       <View style={[s.screen, { flex: 1 }]}>
         <View style={{ backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.border }}>
-          <SiteHeader id={id} d={d.data} />
+          <SiteHeader id={id} d={d.data} handshakeState={handshakeState} />
           {tabs.length > 1 ? <Tabs tabs={tabs} value={activeTab} onChange={setTab} style={{ paddingHorizontal: gutter, marginTop: space(4), marginBottom: space(4) }} /> : <View style={{ height: space(4) }} />}
         </View>
         <ScrollView
@@ -112,7 +117,7 @@ export default function Site() {
             <View key={`${activeTab}-${key}`}>
               {!isAe && activeTab === 'overview' && <Overview d={d.data} reload={d.reload} />}
               {!isAe && !isSp && !isRf && activeTab === 'pipeline' && <Pipeline siteId={id} siteName={d.data.site?.SITE_NAME} onFinished={d.reload} onOpenTab={(t, rid) => { router.setParams({ runId: rid ?? undefined }); setTab(t); }} />}
-              {!isAe && !isSp && activeTab === 'handshake' && <Handshake siteId={id} />}
+              {!isAe && !isSp && activeTab === 'handshake' && <Handshake siteId={id} onStageChange={setHandshakeStage} />}
               {!isAe && !isSp && !isRf && activeTab === 'discrepancies' && <Discrepancies siteId={id} onGoCurrentDiscrepancies={() => { router.setParams({ runId: undefined }); mutateApi(); }} />}
               {!isSp && activeTab === 'redlines' && <Redlines siteId={id} onGoCurrentPipeline={() => { router.setParams({ runId: undefined }); mutateApi(); setTab('pipeline'); }} />}
               {!isAe && !isSp && activeTab === 'bom' && <BomView siteId={id} />}

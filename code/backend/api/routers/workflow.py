@@ -11,8 +11,8 @@ from scopeiq.workflow.engine import ENTITY_TABLES
 
 router = APIRouter(prefix="/workflow", tags=["workflow"])
 
-# Site actions after which the BOM revision moves with the site. The revision is locked while the provider reviews it, so what the provider agrees to
-# is what is approved; a change request or a rework ends in the next revision (the pipeline creates it on the next run).
+# The BOM revision follows these site actions. It is read-only during review and the Admin locks the approved revision.
+# A change request or rework ends in the next revision (the pipeline creates it on the next run).
 HANDSHAKE_ACTIONS = ("SUBMIT_REVIEW", "APPROVE_RF", "RETURN_TO_SCOPER", "SUBMIT_TO_SP", "AGREE", "REQUEST_CHANGES", "APPROVE_FBA")
 # older sites only: a revision made before revisions followed the site is moved straight to the state these lead to
 LEGACY_CATCH_UP = ("AGREE", "APPROVE_FBA")
@@ -75,7 +75,7 @@ def transition(entity: str, entity_id: str, body: TransitionIn, user: dict = Dep
     if e == "SITE_SCOPING" and body.action.upper() in (*HANDSHAKE_ACTIONS, "SUBMIT_REVIEW"):
         r = repo()
         rev = bom_revisions.ensure(r, site_id, user["sub"])
-        if body.action.upper() in ("SUBMIT_TO_SP", "AGREE", "APPROVE_FBA") and not rev:
+        if body.action.upper() in ("SUBMIT_TO_SP", "AGREE", "APPROVE_RF", "APPROVE_FBA") and not rev:
             raise ValidationError(
                 f"Cannot execute '{body.action}': No Bill of Materials (BOM) has been generated for site {site_id}. Please upload documents and run the pipeline first.",
                 details={"site_id": site_id, "action": body.action})

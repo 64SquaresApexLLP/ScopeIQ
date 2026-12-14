@@ -66,7 +66,7 @@ def handoff(client):
     return schedule(client, "PROJECT_MANAGER")["crew_handoff"]
 
 
-def send_offer(client, *, rates=None, counts=None, method="CLIMB", crane_rate=None, days=None):
+def send_offer(client, *, rates=None, counts=None, method="CLIMB", crane_rate=None, days=None, note=""):
     if not handoff(client).get("scope"):
         response = client.post(f"{SITE_PATH}/ready", headers=auth("SCOPER"),
                                json={"estimated_work_days": 1, "note": "Scope for the field crew."})
@@ -74,7 +74,7 @@ def send_offer(client, *, rates=None, counts=None, method="CLIMB", crane_rate=No
     response = client.post(f"{SITE_PATH}/rate-offer", headers=auth("PROJECT_MANAGER"),
                            json={"revision": handoff(client)["revision"], "access_method": method,
                                  "role_counts": counts or COUNTS, "role_rates_cents": rates or CLIMB_WORK_PLAN["role_rates_cents"],
-                                 "crane_rate_cents": crane_rate,
+                                 "crane_rate_cents": crane_rate, "note": note,
                                  "work_days": days or [{"activity": "Complete installation", "crane": method == "CRANE"}]})
     assert response.status_code == 200, response.text
     return handoff(client)["revision"]
@@ -217,6 +217,54 @@ def test_priced_work_plan_charges_crane_only_on_scheduled_days(schedule_client):
     assert client.post(f"{SITE_PATH}/plan", headers=cxsp, json={**DATES, "revision": roster_version}).status_code == 409
 
 
+def test_timeline_peak_counts_distinct_members_in_overlapping_phases(schedule_client):
+    client, _ = schedule_client
+    counts = {**COUNTS, "Ground Technicians": 4}
+    send_offer(client, counts=counts)
+    roster_version = submit_roster(client, members=[
+        *ROSTER,
+        {"name": "Taylor Kim", "role": "Ground Technicians"},
+        {"name": "Jordan Lee", "role": "Ground Technicians"},
+        {"name": "Casey Wood", "role": "Ground Technicians"},
+    ])
+    phases = [
+        {"activity": "Stage materials", "start_time": "08:00", "end_time": "10:00", "crew_indices": [0, 1]},
+        {"activity": "Install equipment", "start_time": "09:00", "end_time": "11:00", "crew_indices": [0, 2]},
+        {"activity": "Inspect work", "start_time": "11:00", "end_time": "12:00", "crew_indices": [3, 4]},
+    ]
+    days = [
+        {"activity": "Installation", "phases": phases},
+        {"activity": "Closeout", "role_counts": {"Ground Technicians": 1}},
+    ]
+    plan = {**CLIMB_WORK_PLAN, "days": days}
+    payload = {"roster_version": roster_version, "work_plan": plan, "finalized": True}
+    route = f"{SITE_PATH}/crew-plan"
+    pm = auth("PROJECT_MANAGER")
+    assert schedule(client)["crew"]["peak_headcount"] == 5
+
+    for changes in ({"end_time": "08:00"}, {"crew_indices": [5]}):
+        invalid_phases = [{**phases[0], **changes}, *phases[1:]]
+        invalid_plan = {**plan, "days": [{**days[0], "phases": invalid_phases}, days[1]]}
+        assert client.post(route, headers=pm, json={**payload, "work_plan": invalid_plan}).status_code == 400
+
+    limited_plan = {**plan, "days": [{**days[0], "role_counts": {"Ground Technicians": 3}}, days[1]]}
+    assert client.post(route, headers=pm, json={**payload, "work_plan": limited_plan}).status_code == 400
+
+    daily_plan = {**plan, "days": [days[1]]}
+    draft = client.post(route, headers=pm, json={**payload, "finalized": False, "work_plan": daily_plan})
+    assert draft.status_code == 200, draft.text
+    draft_crew = schedule(client)["crew"]
+    assert draft_crew["peak_headcount"] == 2
+
+    saved = client.post(route, headers=pm, json={**payload, "crew_version": draft_crew["version"]})
+    assert saved.status_code == 200, saved.text
+    crew = schedule(client)["crew"]
+    assert crew["peak_headcount"] == 3
+    assert crew["work_plan"]["days"][0]["phases"] == phases
+    assert crew["work_plan"]["costs"]["crew_cents"] == 80000
+    assert schedule(client, "SCOPER")["crew"]["peak_headcount"] == 3
+
+
 def test_rate_negotiation_requires_fresh_provider_acceptance(schedule_client):
     client, _ = schedule_client
     cxsp, pm, admin = auth("CX_SP", PROVIDER), auth("PROJECT_MANAGER"), auth("ADMIN")
@@ -233,9 +281,20 @@ def test_rate_negotiation_requires_fresh_provider_acceptance(schedule_client):
     pending = handoff(client)
     assert pending["offer"]["role_rates_cents"] == offered_rates
     assert pending["rate_request"]["role_rates_cents"] == changed_rates
+    received = pending["offer_messages"][-1]
+    assert (received["id"], received["role"], received["message"]) == (pending["revision"], "CX_SP", change["reason"])
+    assert schedule(client, "CX_SP")["crew_handoff"]["offer_messages"] == pending["offer_messages"]
+    assert "offer_messages" not in schedule(client, "SCOPER")["crew_handoff"]
     decline = {"revision": pending["revision"], "reason": "Original rate is still available."}
     assert client.post(f"{SITE_PATH}/decline-rate-change", headers=pm, json=decline).status_code == 200
     assert handoff(client)["offer"]["role_rates_cents"] == offered_rates
+    declined = schedule(client, "CX_SP")["crew_handoff"]
+    assert declined["rate_request"] is None
+    reply = declined["offer_messages"][-1]
+    assert (reply["action"], reply["reply_to_id"], reply["message"]) == (
+        "RATE_CHANGE_DECLINED", received["id"], decline["reason"],
+    )
+    assert handoff(client)["offer_messages"] == declined["offer_messages"]
     revised = send_offer(client, rates=changed_rates)
     assert revised != original_revision
     assert client.post(f"{SITE_PATH}/plan", headers=cxsp,
@@ -280,6 +339,41 @@ def test_crane_rental_can_be_proposed_without_changing_crew_rates(schedule_clien
     assert revised["crane_rate_cents"] == 350000
     assert revised["work_plan"]["costs"]["crane_cents"] == 700000
     assert revised["role_rates_cents"] == rates
+
+
+def test_cxsp_can_request_a_crew_change_without_editing_rates(schedule_client):
+    client, _ = schedule_client
+    cxsp = auth("CX_SP", PROVIDER)
+    counts = {**COUNTS, "Crane operator": 1, "Spotter": 1}
+    rates = {**CLIMB_WORK_PLAN["role_rates_cents"], "Crane operator": 92000, "Spotter": 52000}
+    revision = send_offer(client, method="CRANE", counts=counts, rates=rates, crane_rate=320000)
+    assert handoff(client)["offer"]["is_revised"] is False
+
+    change = {"revision": revision, "role_rates_cents": rates, "crane_rate_cents": 320000,
+              "crew_change_requested": True, "reason": "Please remove the spotter from the offer."}
+    assert client.post(f"{SITE_PATH}/rate-change", headers=cxsp, json={**change, "reason": " "}).status_code == 400
+    response = client.post(f"{SITE_PATH}/rate-change", headers=cxsp, json=change)
+    assert response.status_code == 200, response.text
+    pending = handoff(client)
+    assert pending["action"] == "RATE_CHANGE_REQUEST"
+    assert pending["rate_request"]["crew_change_requested"] is True
+    assert pending["rate_request"]["reason"] == change["reason"]
+    assert pending["offer"]["role_counts"]["Spotter"] == 1
+    assert pending["offer"]["role_rates_cents"] == rates
+
+    revised_counts = {role: count for role, count in counts.items() if role != "Spotter"}
+    revised_rates = {role: rate for role, rate in rates.items() if role != "Spotter"}
+    note = "The revised offer reflects your requested crew change."
+    revised_id = send_offer(client, method="CRANE", counts=revised_counts, rates=revised_rates, crane_rate=320000, note=note)
+    for role in ("PROJECT_MANAGER", "CX_SP"):
+        revised = schedule(client, role)["crew_handoff"]
+        assert revised["action"] == "RATE_OFFER" and revised["revision"] == revised_id
+        assert revised["rate_request"] is None and revised["offer"]["is_revised"] is True
+        assert revised["offer"]["role_counts"]["Spotter"] == 0
+        assert revised["offer"]["role_rates_cents"] == revised_rates
+        request_message, reply = revised["offer_messages"]
+        assert request_message["message"] == change["reason"]
+        assert (reply["id"], reply["reply_to_id"], reply["message"]) == (revised_id, request_message["id"], note)
 
 
 def test_roster_documents_follow_their_members(schedule_client, monkeypatch, tmp_path):

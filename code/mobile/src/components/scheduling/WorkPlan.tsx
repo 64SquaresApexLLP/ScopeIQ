@@ -13,11 +13,19 @@ export const defaultCraneRentalRateCents = 320_000;
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 export const formatCost = (cents: number) => usd.format(cents / 100);
 
+export type WorkPhase = {
+  activity: string;
+  start_time: string;
+  end_time: string;
+  crew_indices: number[];
+};
+
 export type WorkDay = {
   activity: string;
   crane: boolean;
   role_counts: Record<string, number>;
   staffing?: Record<string, number>;
+  phases?: WorkPhase[];
 };
 
 type WorkPlanCosts = {
@@ -84,7 +92,8 @@ export function prepareWorkPlan(draft: WorkPlanDraft, counts: Record<string, num
     const role_counts = Object.fromEntries(Object.entries(counts)
       .filter(([role]) => (crane || !CRANE_ROLES.has(role)) && day.role_counts[role] != null)
       .map(([role, count]) => [role, Math.min(count, day.role_counts[role])]));
-    return { activity: day.activity.trim() || 'Construction work', crane, role_counts };
+    return { activity: day.activity.trim() || 'Construction work', crane, role_counts,
+      ...(day.phases?.length ? { phases: day.phases } : {}) };
   });
   const rates: Record<string, number> = {};
   let invalidRate = false;

@@ -28,6 +28,21 @@ ENTITY_TABLES = {
     "EHS_ALERT": ("CORE.EHS_ALERT", "ALERT_ID", "STATUS"),
 }
 
+HANDSHAKE_ACTORS = {
+    ("SITE_SCOPING", "AGREE"): "CX_SP",
+    ("SITE_SCOPING", "APPROVE_RF"): "RF_ENGINEER",
+    ("SITE_SCOPING", "APPROVE_FBA"): "ADMIN",
+    ("BOM_REVISION", "AGREE"): "CX_SP",
+    ("BOM_REVISION", "APPROVE_FBA"): "ADMIN",
+}
+
+
+def _action_roles(transition: dict) -> tuple[list[str], bool]:
+    actor = HANDSHAKE_ACTORS.get((transition["ENTITY_TYPE"], transition["ACTION"]))
+    if actor:
+        return [actor], False
+    return transition["ALLOWED_ROLES"].split(";"), True
+
 
 class WorkflowEngine:
     def __init__(self, ref: ReferenceData, repo: Repository):
@@ -61,8 +76,10 @@ class WorkflowEngine:
                 continue
             if t["FROM_STATE"] == "*" and t["TO_STATE"] == state:
                 continue
-            roles = t["ALLOWED_ROLES"].split(";")
-            if role and role not in roles and role != "ADMIN":
+            if entity == "BOM_REVISION" and t["ACTION"] == "APPROVE_FBA":
+                continue  # The site handshake locks the revision after RF approval.
+            roles, admin_override = _action_roles(t)
+            if role and role not in roles and not (admin_override and role == "ADMIN"):
                 continue
             out.append({"action": t["ACTION"], "to_state": t["TO_STATE"], "requires_reason": t["REQUIRES_REASON"] == "Y",
                         "requires_comment": t["REQUIRES_COMMENT"] == "Y", "description": t["DESCRIPTION"], "roles": roles})
@@ -89,9 +106,13 @@ class WorkflowEngine:
             act = "SUBMIT"
         t = self._find(entity, state, act)
         ctx = current()
-        roles = t["ALLOWED_ROLES"].split(";")
-        if ctx.role not in roles and ctx.role != "ADMIN":
+        roles, admin_override = _action_roles(t)
+        if ctx.role not in roles and not (admin_override and ctx.role == "ADMIN"):
             raise PermissionDenied(f"Role {ctx.role} cannot {action} a {entity} in {state}", details={"allowed_roles": roles})
+        if entity == "BOM_REVISION" and act == "APPROVE_FBA":
+            site = self.repo.get("CORE.SITE", SITE_ID=row["SITE_ID"])
+            if site.get("WORKFLOW_STATE") != "FBA_APPROVED":
+                raise WorkflowError("Lock the BOM from Handshake & Scope after RF Engineer approval.")
         if t["REQUIRES_REASON"] == "Y" and not reason_code:
             raise ValidationError(f"{action} needs a reason code", details={"action": action})
         if reason_code and reason_code not in self.ref.reason_codes:

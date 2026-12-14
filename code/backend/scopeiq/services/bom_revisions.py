@@ -119,7 +119,7 @@ def record_changes(repo: Repository, site_id: str, rev: dict) -> list[dict]:
 
 
 # the revision status that matches where the site is in the handshake, for a site made before revisions followed the site
-_STATUS_OF_SITE = {"SP_HANDSHAKE": "SP_REVIEW", "SUBMITTED_FBA": "SP_AGREED", "FBA_APPROVED": "FBA"}
+_STATUS_OF_SITE = {"SP_HANDSHAKE": "SP_REVIEW", "RF_REVIEW": "SP_AGREED", "SUBMITTED_FBA": "SP_AGREED", "FBA_APPROVED": "FBA"}
 
 
 def ensure(repo: Repository, site_id: str, user: str) -> dict | None:

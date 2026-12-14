@@ -71,10 +71,20 @@ class CrewMemberIn(BaseModel):
     qualifications: str = Field(default="", max_length=400)
 
 
+class WorkPhaseIn(BaseModel):
+    activity: str = Field(max_length=300)
+    start_time: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    end_time: str = Field(pattern=r"^(?:(?:[01][0-9]|2[0-3]):[0-5][0-9]|24:00)$")
+    crew_indices: list[Annotated[int, Field(strict=True, ge=0)]] = Field(
+        min_length=1, max_length=600, description="Zero-based positions in the submitted roster for this work plan."
+    )
+
+
 class WorkDayIn(BaseModel):
     activity: str = Field(max_length=300)
     crane: StrictBool = False
     role_counts: dict[str, Annotated[int, Field(strict=True, ge=0)]] = Field(default_factory=dict)
+    phases: list[WorkPhaseIn] = Field(default_factory=list, max_length=50)
 
 
 class WorkPlanIn(BaseModel):
@@ -116,6 +126,7 @@ class RateChangeIn(BaseModel):
     role_rates_cents: dict[str, DailyRate]
     reason: str = Field(min_length=1, max_length=500)
     crane_rate_cents: DailyRate | None = None
+    crew_change_requested: StrictBool = False
 
 
 class HandoffReasonIn(BaseModel):
@@ -214,6 +225,30 @@ def _handoff_events(r: Repository, sid: str) -> list[dict]:
                     order_by="EVENT_TS DESC")
 
 
+def _offer_messages(events: list[dict]) -> list[dict]:
+    messages = []
+    pending_request_id = None
+    for event in reversed(events):
+        action = event["ACTION"]
+        data = event["AFTER_VALUE"]
+        reply_to_id = None
+        if action == "RATE_CHANGE_REQUEST":
+            message = data.get("reason")
+            pending_request_id = event["AUDIT_ID"]
+        elif action in ("RATE_CHANGE_DECLINED", "RATE_OFFER"):
+            reply_to_id = pending_request_id
+            pending_request_id = None
+            message = data.get("reason") if action == "RATE_CHANGE_DECLINED" else data.get("note")
+            if action == "RATE_OFFER" and reply_to_id and not message:
+                message = "Sent a revised offer."
+        else:
+            continue
+        if message:
+            messages.append({"id": event["AUDIT_ID"], "action": action, "role": event["ACTOR_ROLE"],
+                             "at": event["EVENT_TS"], "message": message, "reply_to_id": reply_to_id})
+    return messages
+
+
 def _crew_handoff(site: dict, events: list[dict]) -> dict:
     current = [event for event in events if event["ACTION"] in HANDOFF_ACTIONS
                and _matches_scope(event.get("AFTER_VALUE") or {}, site)]
@@ -225,13 +260,15 @@ def _crew_handoff(site: dict, events: list[dict]) -> dict:
     scope_id = scope["AUDIT_ID"]
     package = scope["AFTER_VALUE"]["package"]
     current = [event for event in current if event is scope or event["AFTER_VALUE"].get("scope_id") == scope_id]
-    offer = next((event for event in current if event["ACTION"] == "RATE_OFFER"), None)
+    offers = [event for event in current if event["ACTION"] == "RATE_OFFER"]
+    offer = offers[0] if offers else None
     latest = current[0]
     return {"scope_id": scope_id, "revision": latest["AUDIT_ID"], "action": latest["ACTION"],
             "scope": {key: package[key] for key in ("tasks", "estimated_work_days", "access_method", "roles", "crane_roles")
                       if key in package},
-            "offer": {**offer["AFTER_VALUE"], "id": offer["AUDIT_ID"]} if offer else None,
+            "offer": {**offer["AFTER_VALUE"], "id": offer["AUDIT_ID"], "is_revised": len(offers) > 1} if offer else None,
             "rate_request": latest["AFTER_VALUE"] if latest["ACTION"] == "RATE_CHANGE_REQUEST" else None,
+            "offer_messages": _offer_messages(current),
             "roster": latest["AFTER_VALUE"] if latest["ACTION"] == "CREW_SUBMITTED" else None}
 
 
@@ -263,7 +300,7 @@ def _record_handoff(site: dict, action: str, payload: dict) -> dict:
 
 def _public_handoff_event(event: dict) -> dict:
     data = event["AFTER_VALUE"] or {}
-    fields = ("role_counts", "role_rates_cents", "crane_rate_cents", "note", "reason",
+    fields = ("role_counts", "role_rates_cents", "crane_rate_cents", "note", "reason", "crew_change_requested",
               "members", "availability", "message", "start_date", "work_end_date", "review_note")
     if event["ACTION"] == "CXSP_PLAN":
         data = {**data, "availability": {key: data.get(key) for key in ("crew_date", "crane_date", "material_date", "mos_ready", "notes")}}
@@ -526,6 +563,24 @@ def _work_date_review(events: list[dict], site: dict, version: str | None) -> di
     return None
 
 
+def _phase_peak(phases: list[dict]) -> int:
+    events = []
+    for phase in phases:
+        for member in phase["crew_indices"]:
+            events.append((phase["start_time"], 1, member))
+            events.append((phase["end_time"], -1, member))
+
+    active: Counter[int] = Counter()
+    peak = 0
+    # Release a crew member before assignments starting at the same time.
+    for _, change, member in sorted(events):
+        active[member] += change
+        if not active[member]:
+            del active[member]
+        peak = max(peak, len(active))
+    return peak
+
+
 def _crew_summary(site: dict, suggested_method: str, saved: dict | None) -> dict:
     plan = saved if saved and _matches_scope(saved, site) else {}
     confirmed_method = plan.get("access_method")
@@ -577,6 +632,11 @@ def _crew_summary(site: dict, suggested_method: str, saved: dict | None) -> dict
         peak = core
     else:
         pending = "Confirm a staffing template for this access method."
+
+    days = (work_plan or {}).get("days") or []
+    if peak is not None and days and all("staffing" in day for day in days):
+        peak = max(_phase_peak(day["phases"]) if day.get("phases") else sum(day["staffing"].values())
+                   for day in days)
 
     return {"scope_run_id": site.get("LAST_RUN_ID"), "confirmed_access_method": confirmed_method, "dedicated_spotter": spotter,
             "lift_plan_reference": plan.get("lift_plan_reference"), "finalized": finalized,
@@ -1077,17 +1137,20 @@ def request_rate_change(site_id: str, body: RateChangeIn, user: dict = Depends(_
     if crane_rate is not None and offer["access_method"] != "CRANE":
         raise ValidationError("A crane rental rate requires a crane offer.")
     crane_changed = crane_rate is not None and crane_rate != offer.get("crane_rate_cents")
+    crew_only = proposed == offer["role_rates_cents"] and not crane_changed
     if (not reason or proposed.keys() != offer["role_rates_cents"].keys()
-            or (proposed == offer["role_rates_cents"] and not crane_changed)):
-        raise ValidationError("Change a crew rate or the crane rental rate and provide a reason.")
+            or (crew_only and not body.crew_change_requested)):
+        raise ValidationError("Describe the requested changes before sending.")
     proposal = {
         "scope_id": handoff["scope_id"], "offer_id": offer["id"], "reason": reason, "role_rates_cents": proposed,
     }
     if crane_rate is not None:
         proposal["crane_rate_cents"] = crane_rate
+    if crew_only:
+        proposal["crew_change_requested"] = True
     event = _record_handoff(site, "RATE_CHANGE_REQUEST", proposal)
     _notify_once(repo(), sid, f"RATE_CHANGE:{event['AUDIT_ID']}", "PROJECT_MANAGER",
-                 f"CX SP requested a crew rate change for {sid}. Review the proposal in Timeline.")
+                 f"CX SP requested changes for {sid}. Read their message in Timeline.")
     return {"status": "sent"}
 
 
@@ -1097,7 +1160,7 @@ def decline_rate_change(site_id: str, body: HandoffReasonIn, user: dict = Depend
     site = check_site_scope(user, site_id.strip().upper())
     handoff = _require_handoff_revision(site, body.revision, "RATE_CHANGE_REQUEST")
     return _handoff_feedback(site, handoff, "RATE_CHANGE_DECLINED", body.reason,
-                             "Project Manager declined your rate change. The current offer is available in Timeline.")
+                             "Project Manager declined the requested changes. Read their reply in Timeline.")
 
 
 @router.post("/sites/{site_id}/return-crew")
@@ -1232,7 +1295,22 @@ def post_project_message(site_id: str, body: ProjectMessageIn,
     return {"status": "sent"}
 
 
-def _price_work_plan(plan: WorkPlanIn, counts: dict[str, int], *, uses_crane: bool, finalized: bool) -> dict:
+def _validate_phase_staffing(day: WorkDayIn, number: int, staffing: dict[str, int],
+                             members: list[dict]) -> None:
+    assigned = set()
+    for phase in day.phases:
+        if not phase.activity.strip() or phase.start_time >= phase.end_time:
+            raise ValidationError(f"Day {number}: enter an activity and an end time after the start time for each phase.")
+        if any(index >= len(members) for index in phase.crew_indices):
+            raise ValidationError(f"Day {number}: select crew members from the submitted roster.")
+        assigned.update(phase.crew_indices)
+    assigned_roles = Counter(members[index]["role"] for index in assigned)
+    if any(count > staffing.get(role, 0) for role, count in assigned_roles.items()):
+        raise ValidationError(f"Day {number}: phase assignments exceed the crew available for that day.")
+
+
+def _price_work_plan(plan: WorkPlanIn, counts: dict[str, int], *, uses_crane: bool, finalized: bool,
+                     members: list[dict] | None = None) -> dict:
     active = {role: count for role, count in counts.items() if count}
     if plan.role_rates_cents.keys() - active.keys():
         raise ValidationError("Enter rates only for roles on the assigned crew.")
@@ -1247,10 +1325,15 @@ def _price_work_plan(plan: WorkPlanIn, counts: dict[str, int], *, uses_crane: bo
             if role not in available or count > available[role]:
                 raise ValidationError(f"Day {number} staffing for {role} exceeds the crew assigned for that day.")
         daily_counts = {**available, **day.role_counts}
+        if day.phases:
+            if members is None:
+                raise ValidationError("Assign phase staffing after the provider submits the roster.")
+            _validate_phase_staffing(day, number, daily_counts, members)
         for role, count in daily_counts.items():
             person_days[role] += count
         crane_days += int(day.crane)
-        days.append({**day.model_dump(), "activity": day.activity.strip(), "staffing": daily_counts})
+        day_data = day.model_dump(exclude=set() if day.phases else {"phases"})
+        days.append({**day_data, "activity": day.activity.strip(), "staffing": daily_counts})
     complete = (
         bool(days) and all(day["activity"] for day in days)
         and active.keys() == plan.role_rates_cents.keys()
@@ -1298,7 +1381,8 @@ def save_crew_plan(site_id: str, body: CrewPlanIn, user: dict = Depends(_require
         "roster_version": body.roster_version, "access_method": method, "role_counts": counts,
         "dedicated_spotter": bool(counts.get("Spotter")) if method == "CRANE" else None,
         "members": members, "finalized": body.finalized,
-        "work_plan": _price_work_plan(body.work_plan, counts, uses_crane=method == "CRANE", finalized=body.finalized),
+        "work_plan": _price_work_plan(body.work_plan, counts, uses_crane=method == "CRANE",
+                                      finalized=body.finalized, members=members),
     }
     crew["version"] = _version(crew)
     if crew != previous:
