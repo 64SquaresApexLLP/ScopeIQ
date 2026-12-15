@@ -217,6 +217,34 @@ def test_priced_work_plan_charges_crane_only_on_scheduled_days(schedule_client):
     assert client.post(f"{SITE_PATH}/plan", headers=cxsp, json={**DATES, "revision": roster_version}).status_code == 409
 
 
+def test_planned_workday_hours_price_overtime_in_offer_and_final_budget(schedule_client):
+    client, _ = schedule_client
+    pm = auth("PROJECT_MANAGER")
+    role = "Site Supervisor"
+    counts = {role: 1}
+    rates = {role: 32000}
+    days = [{"activity": "Install equipment"}]
+    revision = send_offer(client, counts=counts, rates=rates, days=days)
+    assert handoff(client)["offer"]["work_plan"]["costs"]["crew_cents"] == 32000
+
+    offer = {"revision": revision, "role_counts": counts, "role_rates_cents": rates, "work_days": days}
+    path = f"{SITE_PATH}/rate-offer"
+    assert client.post(path, headers=pm, json={**offer, "planned_workday_hours": 10.1}).status_code == 400
+    response = client.post(path, headers=pm, json={**offer, "planned_workday_hours": 10})
+    assert response.status_code == 200, response.text
+    estimate = schedule(client, "CX_SP")["crew_handoff"]["offer"]["work_plan"]
+    assert estimate["planned_workday_hours"] == 10
+    assert estimate["costs"]["roles"][0]["overtime_cents"] == 12000
+    assert estimate["costs"]["crew_cents"] == 44000
+
+    submit_roster(client, members=[ROSTER[0]])
+    # Clients that omit the hours retain the duration from the accepted offer.
+    final = finalize_scheduling(client, work_plan={"days": days, "role_rates_cents": rates}, dates=None)
+    assert final["planned_workday_hours"] == 10
+    assert final["costs"] == estimate["costs"]
+    assert schedule(client, "CX_SP")["crew"]["work_plan"] == final
+
+
 def test_timeline_peak_counts_distinct_members_in_overlapping_phases(schedule_client):
     client, _ = schedule_client
     counts = {**COUNTS, "Ground Technicians": 4}
@@ -398,7 +426,10 @@ def test_roster_documents_follow_their_members(schedule_client, monkeypatch, tmp
 
     response = client.post(path, headers=cxsp, data={"roster": json.dumps(roster)}, files=files)
     assert response.status_code == 200, response.text
-    members = handoff(client)["roster"]["members"]
+    submitted = handoff(client)["roster"]
+    assert submitted["submitted_by"] == "cx_sp"
+    assert datetime.fromisoformat(submitted["submitted_at"]).tzinfo is not None
+    members = submitted["members"]
     assert [doc["name"] for doc in members[0]["documents"]] == ["supervisor.pdf"]
     assert [doc["name"] for doc in members[1]["documents"]] == ["rigging.pdf", "training.pdf"]
     document = members[1]["documents"][0]
@@ -416,6 +447,42 @@ def test_roster_documents_follow_their_members(schedule_client, monkeypatch, tmp
                            json={"qualifications": "Supervisor certificate", "non_expiring": True})
     assert verified.status_code == 200, verified.text
     assert verified.json()["document_ids"] == [members[0]["documents"][0]["document_id"]]
+
+
+def test_certificate_request_skips_crew_with_roster_attachments(schedule_client, monkeypatch, tmp_path):
+    client, repository = schedule_client
+    monkeypatch.setattr(scheduling, "_crew_roster_document_directory", lambda site_id: tmp_path / site_id)
+    pm, cxsp = auth("PROJECT_MANAGER"), auth("CX_SP", PROVIDER)
+    roster = {"revision": send_offer(client), "members": ROSTER, "file_member_indexes": [0]}
+    sent = client.post(f"{SITE_PATH}/submit-crew-with-documents", headers=cxsp, data={"roster": json.dumps(roster)},
+                       files={"files": ("supervisor.pdf", b"supervisor certificate", "application/pdf")})
+    assert sent.status_code == 200, sent.text
+    finalize_scheduling(client, dates=None)
+    crew = schedule(client, "PROJECT_MANAGER")["crew"]
+    supervisor, technician = crew["members"]
+    document = supervisor["documents"][0]
+    assert not technician.get("documents")
+    preview = client.get(document["url"], headers=pm, params={"inline": "true"})
+    assert preview.content == b"supervisor certificate"
+    assert preview.headers["content-disposition"].startswith("inline")
+
+    request = {"keys": ["CREW_QUALIFICATIONS"], "to_role": "CX_SP", "crew_version": crew["version"]}
+    path = f"{SITE_PATH}/request"
+    received = client.post(path, headers=pm, json={**request, "crew_member_ids": [supervisor["id"]]})
+    assert received.status_code == 200 and received.json()["status"] == "already_received"
+    assert schedule(client, "CX_SP")["qualification_request"] is None
+    mixed = client.post(path, headers=pm, json={**request, "crew_member_ids": [supervisor["id"], technician["id"]]})
+    assert mixed.status_code == 200, mixed.text
+    assert mixed.json()["requested_member_ids"] == [technician["id"]]
+    assert schedule(client, "CX_SP")["qualification_request"]["crew_member_ids"] == [technician["id"]]
+    notices = repository.select("WF.NOTIFICATION", {"SITE_ID": SITE_ID, "ROLE_CODE": "CX_SP"})
+    assert len([notice for notice in notices if notice["ENTITY_ID"].startswith("QUALIFICATIONS:")]) == 1
+
+    verified = client.post(f"{SITE_PATH}/crew-qualifications/{supervisor['id']}", headers=pm,
+                           json={"crew_version": crew["version"], "qualifications": "Supervisor certificate",
+                                 "document_ids": [document["document_id"]], "non_expiring": True})
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["document_ids"] == [document["document_id"]]
 
 
 def test_scoper_sends_working_days_before_pm_prices_the_offer(schedule_client):

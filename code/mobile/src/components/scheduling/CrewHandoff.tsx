@@ -7,12 +7,13 @@ import { formatDate, label, roleLabel, when } from '../../lib/format';
 import { colors, font, radius, space, tint } from '../theme';
 import { Banner, Button, Card, Chips, ErrorView, Icon, IconBadge, Muted, Row, s } from '../ui';
 import { isPhaseComplete, PhaseStaffing } from './PhaseStaffing';
-import { compareCrewRoles, CostBreakdown, createWorkPlanDraft, defaultCraneRentalRateCents, formatCost, nonCraneRoles, parseRate, prepareWorkPlan, UsdDailyRateInput, WorkPlanEstimate } from './WorkPlan';
+import { compareCrewRoles, CostBreakdown, createWorkPlanDraft, defaultCraneRentalRateCents, formatCost, nonCraneRoles, parseRate, prepareWorkPlan, standardCrewPayTerms, UsdDailyRateInput, WorkPlanEstimate } from './WorkPlan';
 import type { WorkPhase, WorkPlan } from './WorkPlan';
 
 type Rates = Record<string, number>;
 type CrewPayTerms = { workday_hours: number; overtime_premium_percent: number };
 type Member = { name: string; role: string; qualifications: string; documents?: { document_id: string; name: string; url: string }[] };
+type SubmittedRoster = { members: Member[]; submitted_at?: string; submitted_by?: string };
 type Availability = { material_date?: string; crew_date?: string; crane_date?: string; mos_ready?: boolean; notes?: string };
 type Scope = {
   access_method?: string;
@@ -54,7 +55,7 @@ export type Handoff = {
   offer?: Offer | null;
   rate_request?: { role_rates_cents: Rates; crane_rate_cents?: number | null; reason: string; crew_change_requested?: boolean } | null;
   offer_messages?: OfferMessage[];
-  roster?: { members: Member[] } | null;
+  roster?: SubmittedRoster | null;
   history?: Event[];
   messages?: ProjectMessage[];
   reply_to_message_id?: string | null;
@@ -71,7 +72,6 @@ const providerActions = ['RATE_OFFER', 'RATE_CHANGE_DECLINED', 'CREW_RETURNED'];
 const maxCrewHeadcount = 100;
 // The TXAD0405 seven-day plan marks the two crane lifts on workdays 3 and 4.
 const txad0405CraneWorkdays = [3, 4] as const;
-const standardCrewPayTerms: CrewPayTerms = { workday_hours: 8, overtime_premium_percent: 50 };
 // Regular hourly rates from US_5G_Crew_and_Crane_Rate_Summary, Texas non-union baseline.
 const defaultHourlyCrewRatesCents: Rates = {
   'Site Supervisor': 9_500,
@@ -88,8 +88,7 @@ const panel = { gap: space(1.5), padding: space(3), borderRadius: radius.md, bac
 const eventTitles: Record<string, string> = {
   SCHEDULING_READY: 'Construction schedule sent to Project Manager', RATE_OFFER: 'Rate offer sent to CX SP',
   RATE_CHANGE_REQUEST: 'CX SP requested changes', RATE_CHANGE_DECLINED: 'Requested changes declined',
-  CREW_SUBMITTED: 'CX SP accepted rates and submitted crew', CREW_RETURNED: 'Crew returned for changes',
-  CREW_PLAN: 'Crew, work plan and budget finalized',
+  CREW_RETURNED: 'Crew returned for changes',
   CXSP_PLAN: 'CX SP sent availability to Scoper',
   WORK_DATES_PROPOSED: 'Scoper sent work dates for PM review',
   WORK_DATES_CHANGES_REQUESTED: 'Project Manager requested revised work dates',
@@ -254,13 +253,14 @@ function Roster({ members, inlineDocuments = false }: { members: Member[]; inlin
 
 export function SchedulingActivity({ history, scopeId }: { history: Event[]; scopeId?: string }) {
   const [expanded, setExpanded] = useState(false);
-  const first = history.find((event) => event.id === scopeId)
-    ?? history.find((event) => event.action === 'SCHEDULING_READY') ?? history[0];
-  const latest = history[history.length - 1];
+  const visibleHistory = history.filter((event) => Object.hasOwn(eventTitles, event.action));
+  const first = visibleHistory.find((event) => event.id === scopeId)
+    ?? visibleHistory.find((event) => event.action === 'SCHEDULING_READY') ?? visibleHistory[0];
+  const latest = visibleHistory[visibleHistory.length - 1];
   const entries = !first ? [] : expanded
-    ? [first, ...history.filter((event) => event.id !== first.id)]
+    ? [first, ...visibleHistory.filter((event) => event.id !== first.id)]
     : first.id === latest.id ? [first] : [first, latest];
-  const hasDetails = history.length > 1 || history.some((event) => event.action !== 'SCHEDULING_READY');
+  const hasDetails = visibleHistory.length > 1 || visibleHistory.some((event) => event.action !== 'SCHEDULING_READY');
 
   return <Card style={{ gap: space(3) }}>
     <Row style={{ gap: space(2), justifyContent: 'space-between', flexWrap: 'wrap' }}>
@@ -403,14 +403,17 @@ export function TimelineConversation({ siteId, role, provider, initialThread, me
   </Card>;
 }
 
-export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, plannedCraneDays, activities, reload }: {
+export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, plannedCraneDays, activities, reload, renderSubmittedRoster }: {
   siteId: string; role: Role; handoff: Handoff; hasProvider: boolean;
   crewPlan?: { finalized?: boolean; version?: string | null; work_plan?: WorkPlan | null } | null;
   plannedCraneDays?: number | null; activities: string[]; reload: Reload;
+  renderSubmittedRoster?: (roster: SubmittedRoster | null | undefined) => React.ReactNode;
 }) {
   const { scope, offer, rate_request: request, revision, roster } = handoff;
   const crewFinalized = crewPlan?.finalized === true;
   const pm = role === 'PROJECT_MANAGER';
+  const submittedRoster = renderSubmittedRoster && (roster || crewFinalized) ? renderSubmittedRoster(roster)
+    : roster ? <Roster members={roster.members} /> : null;
   const [note, setNote] = useState('');
   const [reason, setReason] = useState('');
   const [countering, setCountering] = useState(false);
@@ -501,7 +504,7 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
           Waiting for CX SP to review the offer and submit their crew.
         </Banner>
       ) : null}
-      {payTerms ? <Banner kind="info" icon="clock" title={`${payTerms.workday_hours}-hour workday`}>
+      {payTerms ? <Banner kind="info" icon="clock" title={`${payTerms.workday_hours}-hour standard workday`}>
         <Text style={s.body}>
           {`Each hour worked beyond ${payTerms.workday_hours} hours in a day is paid at `}
           <Text style={offerStyles.overtimePremium}>{`${payTerms.overtime_premium_percent}% extra`}</Text>
@@ -510,6 +513,7 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
       </Banner> : null}
       {crewFinalized || showSentOffer ? <>
         {displayedDays ? <Muted>{`${crewFinalized ? 'Working days' : 'Offered working days'} · ${displayedDays}`}</Muted> : null}
+        {displayedPlan?.planned_workday_hours != null ? <Muted>{`Planned crew hours per workday · ${displayedPlan.planned_workday_hours}`}</Muted> : null}
         {displayedCosts ? <CostBreakdown costs={displayedCosts} craneRate={displayedPlan?.crane_rate_cents ?? null} finalized={crewFinalized} />
           : offer ? <RatesSummary rates={offer.role_rates_cents} counts={offer.role_counts} crane={offer.crane_rate_cents} /> : null}
       </> : null}
@@ -555,7 +559,8 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
             role_counts: Object.fromEntries(offeredRoles.map((name) => [name, counts[name]])),
             role_rates_cents: quote.plan.role_rates_cents,
             crew_pay_terms: standardCrewPayTerms,
-            crane_rate_cents: quote.plan.crane_rate_cents, work_days: quote.plan.days, note })} />
+            crane_rate_cents: quote.plan.crane_rate_cents, work_days: quote.plan.days,
+            planned_workday_hours: quote.plan.planned_workday_hours, note })} />
       </View> : null}
       {providerMayRespond ? <>
         <Button small kind="secondary" title={countering ? 'Cancel change request' : 'Request changes'} disabled={busy}
@@ -606,9 +611,9 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
           crewVersion={crewPlan?.version} workPlan={crewPlan?.work_plan} members={roster.members}
           activities={activities} reload={reload} />
       ) : null}
-      {roster ? <View style={rosterStyles.section}>
-        <RosterHeader>Crew submitted by CX SP</RosterHeader>
-        <Roster members={roster.members} />
+      {submittedRoster ? <View style={rosterStyles.section}>
+        <RosterHeader>{pm ? 'Received certificates' : 'Crew submitted by CX SP'}</RosterHeader>
+        {submittedRoster}
       </View> : null}
       {pm && (request || (roster && !crewFinalized)) ? <>
         <TextInput style={s.input} accessibilityLabel={request ? 'Reason for declining changes' : 'Reason for returning the crew'}
@@ -684,6 +689,7 @@ function ProjectWorkPlanEditor({ siteId, offer, rosterVersion, crewVersion, work
 }) {
   const [draft, setDraft] = useState(() => createWorkPlanDraft({
     days: workPlan?.days ?? offer.work_plan?.days ?? [], role_rates_cents: offer.role_rates_cents, crane_rate_cents: offer.crane_rate_cents,
+    planned_workday_hours: workPlan?.planned_workday_hours ?? offer.work_plan?.planned_workday_hours,
   }, activities));
   const { busy, error, send } = useSchedulingAction(siteId, reload);
   const usesCrane = offer.access_method === 'CRANE';
@@ -707,7 +713,7 @@ function ProjectWorkPlanEditor({ siteId, offer, rosterVersion, crewVersion, work
     {error ? <ErrorView error={error} /> : null}
     <Row style={rosterStyles.submitRow}>
       <Button small kind="secondary" title="Save draft"
-        disabled={busy || incompletePhases || quote.invalidCraneWorkdays || !quote.plan.days.length}
+        disabled={busy || incompletePhases || quote.invalidCraneWorkdays || !quote.plan.days.length || quote.plan.planned_workday_hours == null}
         onPress={() => save(false)} />
       <Button small icon="check-circle" title="Finalize and notify CX SP"
         disabled={busy || incompletePhases || !quote.costs} onPress={() => save(true)} />

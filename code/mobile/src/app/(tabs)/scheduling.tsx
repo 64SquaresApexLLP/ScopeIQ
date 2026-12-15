@@ -10,6 +10,7 @@ import { ProviderSiteCard } from '../../components/ProviderHome';
 import type { ProviderSiteSummary } from '../../components/ProviderHome';
 import { compareCrewRoles, formatCost, WorkPlanCostSummary } from '../../components/scheduling/WorkPlan';
 import { CrewHandoffCard, SchedulingActivity, TimelineConversation } from '../../components/scheduling/CrewHandoff';
+import { DailyCrewHours } from '../../components/scheduling/DailyCrewHours';
 import type { Handoff } from '../../components/scheduling/CrewHandoff';
 import type { WorkPlan } from '../../components/scheduling/WorkPlan';
 import { colors, radius, space, tint } from '../../components/theme';
@@ -289,8 +290,11 @@ function WorkingDaysStat({ days }: { days: number | null }) {
   );
 }
 
-function crewMemberDocuments(member: CrewMember, permits: PermitItem[] = []) {
-  return [...(member.documents ?? []), ...permits.filter((document) => document.crew_member_id === member.id)];
+function crewMemberDocuments(member: Pick<CrewMember, 'documents'> & { id?: string }, permits: PermitItem[] = [], roster?: Handoff['roster']) {
+  const attachments = (member.documents ?? []).map((document) => ({
+    ...document, uploaded_at: document.uploaded_at ?? roster?.submitted_at, uploaded_by: document.uploaded_by ?? roster?.submitted_by,
+  }));
+  return member.id ? [...attachments, ...permits.filter((document) => document.crew_member_id === member.id)] : attachments;
 }
 
 function CrewRoleCounts({ crew, showCountChanges, crewPermits }: {
@@ -962,19 +966,18 @@ const certificateFeedbackLabels: Record<CertificateFeedback['status'], string> =
   REPLACEMENT_PROPOSED: 'Replacement proposed',
 };
 
-function CrewQualificationRow({ member, documents, siteId, crewVersion, startDate, workEndDate, canVerify, canUpload, provider, detailsOnly, reload }: {
+function CrewQualificationRow({ member, site, canVerify, canUpload, reload }: {
   member: CrewMember;
-  documents: SchedulingDocument[];
-  siteId: string;
-  crewVersion?: string | null;
-  startDate?: string | null;
-  workEndDate?: string | null;
+  site: SiteSchedule;
   canVerify: boolean;
-  canUpload: boolean;
-  provider: boolean;
-  detailsOnly?: boolean;
+  canUpload?: boolean;
   reload: () => Promise<void>;
 }) {
+  const siteId = site.site_id;
+  const crewVersion = site.crew?.version;
+  const startDate = site.admin_decision?.start_date;
+  const workEndDate = site.admin_decision?.work_end_date;
+  const documents = crewMemberDocuments(member, site.permits, site.crew_handoff?.roster);
   const verified = member.qualification;
   const [qualifications, setQualifications] = useState(verified?.qualifications ?? '');
   const [validFrom, setValidFrom] = useState(formatDate(verified?.valid_from) ?? '');
@@ -992,6 +995,15 @@ function CrewQualificationRow({ member, documents, siteId, crewVersion, startDat
   const feedback = member.certificate_feedback;
   const replacement = feedback?.certificate_change.action === 'REPLACE_MEMBER';
   const canReview = canVerify && documents.length > 0 && (!feedback || feedback.status === 'RESUBMITTED');
+
+  const startEditing = () => {
+    setQualifications(verified?.qualifications ?? '');
+    setValidFrom(formatDate(verified?.valid_from) ?? '');
+    setValidThrough(formatDate(verified?.valid_through) ?? '');
+    setNonExpiring(!!verified?.non_expiring);
+    setError(null);
+    setEditing(true);
+  };
 
   const upload = async () => {
     setBusy('upload');
@@ -1049,8 +1061,8 @@ function CrewQualificationRow({ member, documents, siteId, crewVersion, startDat
   };
 
   return (
-    <View style={{ gap: space(2), padding: space(3), borderWidth: 1, borderColor: colors.border, borderRadius: radius.md }}>
-      {!detailsOnly ? <Row style={{ justifyContent: 'space-between', gap: space(2), flexWrap: 'wrap' }}>
+    <View style={certificateStyles.reviewCard}>
+      <Row style={{ justifyContent: 'space-between', gap: space(2), flexWrap: 'wrap' }}>
         <View>
           <Text style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}>{member.name}</Text>
           <Muted>{member.role}</Muted>
@@ -1058,7 +1070,7 @@ function CrewQualificationRow({ member, documents, siteId, crewVersion, startDat
         <Badge text={verified ? 'Verified' : member.qualification_window_mismatch ? 'Does not cover work dates'
           : feedback ? certificateFeedbackLabels[feedback.status] : 'Pending verification'}
           color={verified ? colors.ok : colors.warn} />
-      </Row> : null}
+      </Row>
       {documents.length ? <SchedulingDocumentList documents={documents} certificate returnedIds={feedback?.returned_document_ids}
         onRequestChanges={canVerify && crewVersion && !busy ? (document) => {
           setError(null);
@@ -1067,7 +1079,7 @@ function CrewQualificationRow({ member, documents, siteId, crewVersion, startDat
           setChangeDocument(document);
         } : undefined} /> : <Muted>No qualification evidence uploaded.</Muted>}
       {feedback ? (replacement ? (
-        <CrewConversationThread key={feedback.id} request={feedback} canReply={provider} replacement reload={reload} />
+        <CrewConversationThread key={feedback.id} request={feedback} canReply={!canVerify} replacement reload={reload} />
       ) : <Muted>{feedback.message}</Muted>) : null}
       {canUpload ? <Button small kind="secondary" icon="upload" title={busy === 'upload' ? 'Uploading…' : 'Upload certificate'}
         style={{ alignSelf: 'flex-start' }} disabled={!!busy} onPress={upload} /> : null}
@@ -1075,12 +1087,12 @@ function CrewQualificationRow({ member, documents, siteId, crewVersion, startDat
         <>
           <Muted>{`${verified.qualifications} · ${verified.non_expiring ? 'No expiry' : `Valid through ${formatDate(verified.valid_through) ?? '—'}`}`}</Muted>
           {canReview ? <Button small kind="secondary" title="Update Verification" style={{ alignSelf: 'flex-start' }}
-            disabled={!!busy} onPress={() => setEditing(true)} /> : null}
+            disabled={!!busy} onPress={startEditing} /> : null}
         </>
       ) : null}
       {canReview && !verified && !editing ? (
         <Button small icon="check-circle" title="Verify certificate" style={{ alignSelf: 'flex-start' }}
-          disabled={!!busy} onPress={() => { setError(null); setEditing(true); }} />
+          disabled={!!busy} onPress={startEditing} />
       ) : null}
       {canReview && editing ? (
         <>
@@ -1129,19 +1141,19 @@ function CrewQualificationRow({ member, documents, siteId, crewVersion, startDat
   );
 }
 
-function CertificateRequestForm({ siteId, crewVersion, members, requestedIds, receivedIds, renderVerifiedDetails, reload }: {
+function CertificateRequestForm({ siteId, crewVersion, members, requestedIds, receivedIds, reload }: {
   siteId: string; crewVersion?: string | null; members: CrewMember[];
   requestedIds: Set<string>; receivedIds: Set<string>;
-  renderVerifiedDetails: (member: CrewMember) => React.ReactNode; reload: () => Promise<void>;
+  reload: () => Promise<void>;
 }) {
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const [justRequested, setJustRequested] = useState<Set<string>>(() => new Set());
-  const [expandedMember, setExpandedMember] = useState<string | null>(null);
   const requested = new Set([...requestedIds, ...justRequested]);
-  const availableMembers = members.filter((member) => !requested.has(member.id) && !member.qualification);
+  const requestRows = members.filter((member) => !member.qualification && !receivedIds.has(member.id) && !member.certificate_feedback);
+  const availableMembers = requestRows.filter((member) => !requested.has(member.id));
   const selectedIds = availableMembers.filter((member) => selected.has(member.id)).map((member) => member.id);
   const allSelected = availableMembers.length > 0 && selectedIds.length === availableMembers.length;
   const requestedMembers = members.filter((member) => requested.has(member.id));
@@ -1153,11 +1165,11 @@ function CertificateRequestForm({ siteId, crewVersion, members, requestedIds, re
     setBusy(true);
     setError(null);
     try {
-      await api.post(`/scheduling/sites/${siteId}/request`, {
+      const result = await api.post<{ requested_member_ids?: string[] }>(`/scheduling/sites/${siteId}/request`, {
         key: 'CREW_QUALIFICATIONS', keys: ['CREW_QUALIFICATIONS'], to_role: 'CX_SP', crew_version: crewVersion,
         crew_member_ids: selectedIds, message: message.trim(),
       });
-      setJustRequested((previous) => new Set([...previous, ...selectedIds]));
+      setJustRequested((previous) => new Set([...previous, ...(result.requested_member_ids ?? [])]));
       setSelected(new Set());
       setMessage('');
       await reload();
@@ -1169,40 +1181,28 @@ function CertificateRequestForm({ siteId, crewVersion, members, requestedIds, re
   };
 
   return <View style={{ gap: space(3) }}>
-    {requestedCount > 0 ? <Banner kind={awaitingCount ? 'info' : 'ok'}
-      title={awaitingCount ? 'Request sent · Waiting for certificates' : 'Certificates received'}>
+    {awaitingCount > 0 ? <Banner kind="info" title="Request sent · Waiting for certificates">
       {`Certificates received for ${requestedCount - awaitingCount} of ${requestedCount} requested crew members.`}
     </Banner> : null}
-    {availableMembers.length ? <Row style={{ justifyContent: 'space-between' }}>
-      <Muted>{`${selectedIds.length} of ${availableMembers.length} selected`}</Muted>
-      <Button small kind="secondary" disabled={busy} title={allSelected ? 'Clear selection' : 'Select all'}
-        onPress={() => setSelected(new Set(allSelected ? [] : availableMembers.map((member) => member.id)))} />
-    </Row> : null}
-    <View style={certificateStyles.selection}>
-      {members.map((member) => {
+    {availableMembers.length ? <>
+      <Muted>Select the crew members who still need certificates from CX SP.</Muted>
+      <Row style={{ justifyContent: 'space-between' }}>
+        <Muted>{`${selectedIds.length} of ${availableMembers.length} selected`}</Muted>
+        <Button small kind="secondary" disabled={busy} title={allSelected ? 'Clear selection' : 'Select all'}
+          onPress={() => setSelected(new Set(allSelected ? [] : availableMembers.map((member) => member.id)))} />
+      </Row>
+    </> : null}
+    {requestRows.length ? <View style={certificateStyles.selection}>
+      {requestRows.map((member) => {
         const details = <View style={certificateStyles.member}>
           <Text style={requestStyles.itemTitle}>{member.name}</Text>
           <Muted>{member.role}</Muted>
         </View>;
-        if (member.qualification) {
-          const expanded = expandedMember === member.id;
-          return <View key={member.id} style={{ gap: space(1.5) }}>
-            <View style={certificateStyles.choice}>
-              <Icon name="check-circle" size={17} color={colors.ok} />
-              {details}
-              <Badge text="Verified" color={colors.ok} />
-              <Button small kind="ghost" title={expanded ? 'Hide details' : 'View details'} iconRight={expanded ? 'chevron-up' : 'chevron-down'}
-                onPress={() => setExpandedMember(expanded ? null : member.id)} />
-            </View>
-            {expanded ? renderVerifiedDetails(member) : null}
-          </View>;
-        }
         if (requested.has(member.id)) {
-          const received = receivedIds.has(member.id);
           return <View key={member.id} style={certificateStyles.choice}>
-            <Icon name={received ? 'check-circle' : 'clock'} size={17} color={received ? colors.ok : colors.muted} />
+            <Icon name="clock" size={17} color={colors.muted} />
             {details}
-            <Badge text={received ? 'Received' : 'Awaiting certificates'} color={received ? colors.ok : colors.info} />
+            <Badge text="Awaiting certificates" color={colors.info} />
           </View>;
         }
         const checked = selected.has(member.id);
@@ -1221,7 +1221,7 @@ function CertificateRequestForm({ siteId, crewVersion, members, requestedIds, re
           {details}
         </Pressable>;
       })}
-    </View>
+    </View> : null}
     {availableMembers.length ? <TextInput style={[s.input, certificateStyles.message]} value={message} onChangeText={setMessage} multiline
       maxLength={500} editable={!busy} accessibilityLabel="Certificate request message" placeholder="Message for CX SP (optional)" /> : null}
     {error ? <ErrorView error={error} /> : null}
@@ -1268,6 +1268,31 @@ function CertificateSendFooter({ siteId, crewVersion, documents, reload }: {
   </View>;
 }
 
+function SubmittedCrewDocuments({ site, roster, reload }: {
+  site: SiteSchedule; roster: Handoff['roster']; reload: () => Promise<void>;
+}) {
+  const crew = site.crew;
+  const verifiedCount = crew?.members.filter((member) => member.qualification).length ?? 0;
+  return <View style={certificateStyles.submittedRoster}>
+    {crew?.finalized ? <Badge text={`${verifiedCount} of ${crew.members.length} verified`}
+      color={verifiedCount === crew.members.length ? colors.ok : colors.warn} /> : null}
+    {crew?.finalized
+      ? [...crew.members].sort((first, second) => compareCrewRoles(first.role, second.role)).map((member) => (
+        <CrewQualificationRow key={member.id} member={member} site={site} canVerify reload={reload} />
+      )) : [...(roster?.members ?? [])].sort((first, second) => compareCrewRoles(first.role, second.role)).map((member) => {
+        const documents = crewMemberDocuments(member, [], roster);
+        return <View key={`${member.role}:${member.name}`} style={certificateStyles.reviewCard}>
+          <View>
+            <Text style={requestStyles.itemTitle}>{member.name}</Text>
+            <Muted>{member.role}</Muted>
+          </View>
+          {member.qualifications ? <Muted>{member.qualifications}</Muted> : null}
+          {documents.length > 0 ? <SchedulingDocumentList documents={documents} certificate /> : null}
+        </View>;
+      })}
+  </View>;
+}
+
 function CrewQualificationsCard({ site, canVerify, reload }: {
   site: SiteSchedule; canVerify: boolean; reload: () => Promise<void>;
 }) {
@@ -1281,22 +1306,16 @@ function CrewQualificationsCard({ site, canVerify, reload }: {
   const provider = !canVerify;
   if (!members.length || (provider && !requested && !members.some((member) => member.certificate_feedback))) return null;
   const requestedIds = new Set(requested ? requested.crew_member_ids ?? members.map((member) => member.id) : []);
-  const receivedIds = new Set(requested?.received_member_ids ?? []);
   const latestIds = new Set(requested?.requested_member_ids ?? requestedIds);
   const visibleMembers = provider ? members.filter((member) => requestedIds.has(member.id) || member.certificate_feedback) : members;
   const uploadIds = new Set(visibleMembers.filter((member) => member.certificate_feedback?.certificate_change.action !== 'REPLACE_MEMBER')
     .map((member) => member.id));
   const verifiedCount = visibleMembers.filter((member) => member.qualification).length;
-  const documentsFor = (member: CrewMember) => crewMemberDocuments(member, site.permits);
-  const membersToReview = canVerify ? visibleMembers.filter((member) => !member.qualification && documentsFor(member).length > 0)
-    : visibleMembers;
-  const showMembers = membersToReview.length > 0 && (!provider || tab === 'upload');
-  const renderMember = (member: CrewMember, detailsOnly = false) => (
-    <CrewQualificationRow key={`${member.id}:${startDate ?? ''}:${endDate ?? ''}:${member.certificate_feedback?.id ?? ''}`}
-      member={member} siteId={site.site_id} crewVersion={crewVersion} startDate={startDate} workEndDate={endDate}
-      canVerify={canVerify} canUpload={provider && uploadIds.has(member.id)} provider={provider}
-      detailsOnly={detailsOnly} reload={reload} documents={documentsFor(member)} />
-  );
+  const documentsFor = (member: CrewMember) => crewMemberDocuments(member, site.permits, site.crew_handoff?.roster);
+  const receivedIds = new Set(members.filter((member) => documentsFor(member).length > 0).map((member) => member.id));
+  const showMembers = provider && tab === 'upload' && visibleMembers.length > 0;
+  if (canVerify && members.every((member) => member.qualification || receivedIds.has(member.id)
+    || member.certificate_feedback)) return null;
   const verificationCount = <Badge text={`${verifiedCount} of ${visibleMembers.length} verified`}
     color={verifiedCount === visibleMembers.length ? colors.ok : colors.warn} />;
   return (
@@ -1305,21 +1324,14 @@ function CrewQualificationsCard({ site, canVerify, reload }: {
         <Text accessibilityRole="header" style={{ color: colors.text, fontSize: 15, fontWeight: '700' }}>
           {provider ? 'Crew Certificates' : 'Certificates'}
         </Text>
-        {canVerify && members.some((member) => !requestedIds.has(member.id) && !member.qualification) ? (
-          <Muted>Select the crew members whose certificates you need from CX SP.</Muted>
-        ) : null}
         {startDate ? <Muted>{`Rigging Class ${site.rigging_class} · Work window ${formatDate(startDate) ?? '—'}${endDate ? ` to ${formatDate(endDate) ?? '—'}` : ''}`}</Muted> : null}
       </View>
       {provider && requested ? <SegmentedTabs<CertificateTab> value={tab} onChange={setTab} tabs={[
         { key: 'upload', label: 'Upload certificates', icon: 'upload' },
         { key: 'message', label: 'Request message', icon: 'message-square' },
       ]} /> : null}
-      {canVerify ? <>
-        {verificationCount}
-        <CertificateRequestForm siteId={site.site_id} crewVersion={crewVersion}
-          members={members} requestedIds={requestedIds} receivedIds={receivedIds}
-          renderVerifiedDetails={(member) => renderMember(member, true)} reload={reload} />
-      </> : null}
+      {canVerify ? <CertificateRequestForm siteId={site.site_id} crewVersion={crewVersion}
+        members={members} requestedIds={requestedIds} receivedIds={receivedIds} reload={reload} /> : null}
       {provider && tab === 'message' && requested ? <View style={certificateStyles.requestMessage}>
         <Text style={requestStyles.itemTitle}>Request from Project Manager</Text>
         {requested.at ? <Muted>{when(requested.at)}</Muted> : null}
@@ -1327,10 +1339,12 @@ function CrewQualificationsCard({ site, canVerify, reload }: {
         <Muted>{visibleMembers.filter((member) => latestIds.has(member.id)).map((member) => member.name).join(' · ')}</Muted>
       </View> : null}
       {showMembers ? <>
-        {canVerify ? <Text accessibilityRole="header" style={requestStyles.sectionTitle}>Received certificates</Text> : null}
-        {!canVerify ? verificationCount : null}
-        {membersToReview.map((member) => renderMember(member))}
-        {provider && uploadIds.size ? <CertificateSendFooter siteId={site.site_id} crewVersion={crewVersion}
+        {verificationCount}
+        {visibleMembers.map((member) => (
+          <CrewQualificationRow key={`${member.id}:${startDate ?? ''}:${endDate ?? ''}:${member.certificate_feedback?.id ?? ''}`}
+            member={member} site={site} canVerify={false} canUpload={uploadIds.has(member.id)} reload={reload} />
+        ))}
+        {uploadIds.size ? <CertificateSendFooter siteId={site.site_id} crewVersion={crewVersion}
           documents={(site.permits ?? []).filter((document) => document.crew_member_id && uploadIds.has(document.crew_member_id))}
           reload={reload} /> : null}
       </> : null}
@@ -1339,6 +1353,8 @@ function CrewQualificationsCard({ site, canVerify, reload }: {
 }
 
 const certificateStyles = StyleSheet.create({
+  submittedRoster: { gap: space(2), padding: space(3) },
+  reviewCard: { gap: space(2), padding: space(3), borderWidth: 1, borderColor: colors.border, borderRadius: radius.md },
   documentRow: {
     flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space(2), padding: space(2.5),
     borderRadius: radius.md, borderWidth: 1, borderColor: colors.border,
@@ -1481,6 +1497,10 @@ export default function SchedulingScreen() {
                 .filter(Boolean).join('\n')}
             </Banner>
           ) : null}
+          {active.fba_ready && approvedDates?.start_date && (isPm || isSp || isAdmin) ? (
+            <DailyCrewHours key={`${active.site_id}:${role}`} siteId={active.site_id}
+              role={isPm ? 'PROJECT_MANAGER' : isSp ? 'CX_SP' : 'ADMIN'} />
+          ) : null}
 
           {isAdmin ? (
             <SchedulingActivity key={active.site_id} history={handoff.history ?? []} scopeId={handoff.scope_id} />
@@ -1506,7 +1526,8 @@ export default function SchedulingScreen() {
           <CrewHandoffCard key={`${active.site_id}:${role}:${handoff.revision ?? ''}`} siteId={active.site_id}
             role={role} handoff={handoff} hasProvider={!!active.cx_sp} crewPlan={active.crew} plannedCraneDays={active.crane_days}
             activities={phases.flatMap((phase) => Array.from({ length: phase.duration_days ?? 0 }, () => phase.title))}
-            reload={schedules.reload} />
+            reload={schedules.reload} renderSubmittedRoster={isPm
+              ? (roster) => <SubmittedCrewDocuments site={active} roster={roster} reload={schedules.reload} /> : undefined} />
           {!openCertificates ? certificateCard : null}
           {ehsNotice ? (
             <Banner kind={active.sa_fail ? 'danger' : 'warn'} title="Site safety notice">{ehsNotice}</Banner>

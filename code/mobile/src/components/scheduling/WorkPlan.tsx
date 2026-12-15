@@ -12,6 +12,7 @@ export const compareCrewRoles = (first: string, second: string) =>
 export const defaultCraneRentalRateCents = 320_000;
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 export const formatCost = (cents: number) => usd.format(cents / 100);
+export const standardCrewPayTerms = { workday_hours: 8, overtime_premium_percent: 50 };
 
 export type WorkPhase = {
   activity: string;
@@ -29,7 +30,7 @@ export type WorkDay = {
 };
 
 type WorkPlanCosts = {
-  roles: { role: string; rate_cents: number; person_days: number; cost_cents: number }[];
+  roles: { role: string; rate_cents: number; person_days: number; cost_cents: number; overtime_cents?: number }[];
   crew_cents: number;
   crane_days: number;
   crane_cents: number;
@@ -40,6 +41,7 @@ export type WorkPlan = {
   days: WorkDay[];
   role_rates_cents: Record<string, number>;
   crane_rate_cents: number | null;
+  planned_workday_hours?: number;
   costs?: WorkPlanCosts | null;
 };
 
@@ -49,6 +51,7 @@ export type WorkPlanDraft = {
   craneRate: string;
   craneWorkdays: string | null;
   fallbackWorkdays: string;
+  plannedWorkdayHours: string;
 };
 
 const blankDay = (activity: string): WorkDay => ({ activity, crane: false, role_counts: {} });
@@ -61,6 +64,7 @@ export function createWorkPlanDraft(plan: WorkPlan | null | undefined, activitie
     craneRate: plan?.crane_rate_cents == null ? '' : (plan.crane_rate_cents / 100).toFixed(2),
     craneWorkdays: savedDays?.flatMap((day, index) => day.crane ? [index + 1] : []).join(', ') ?? null,
     fallbackWorkdays: '',
+    plannedWorkdayHours: String(plan?.planned_workday_hours ?? standardCrewPayTerms.workday_hours),
   };
 }
 
@@ -106,19 +110,29 @@ export function prepareWorkPlan(draft: WorkPlanDraft, counts: Record<string, num
   }
   const craneRate = usesCrane && draft.craneRate.trim() ? parseRate(draft.craneRate) : null;
   if (usesCrane && draft.craneRate.trim() && craneRate == null) invalidRate = true;
-  const plan: WorkPlan = { days, role_rates_cents: rates, crane_rate_cents: craneRate };
+  const hoursInput = draft.plannedWorkdayHours.trim();
+  const hours = Number(hoursInput);
+  const plannedHours = /^\d{1,2}(?:\.\d{1,2})?$/.test(hoursInput) && hours >= 1 && hours <= 24
+    && Number.isInteger(hours * 4) ? hours : undefined;
+  const plan: WorkPlan = { days, role_rates_cents: rates, crane_rate_cents: craneRate, planned_workday_hours: plannedHours };
   const craneDays = days.filter((day) => day.crane).length;
   const invalidCraneWorkdays = usesCrane && !!draft.craneWorkdays?.trim() && !craneWorkdays;
   const complete = !invalidRate && days.length > 0 && Object.keys(counts).length > 0
     && Object.keys(counts).length === Object.keys(rates).length
     && (!usesCrane || (craneDays > 0 && craneRate != null));
-  if (!complete) return { plan, invalidCraneWorkdays, costs: null };
+  if (!complete || plannedHours == null) return { plan, invalidCraneWorkdays, costs: null };
 
+  const { workday_hours: regularHours, overtime_premium_percent: premium } = standardCrewPayTerms;
+  const overtimeHours = Math.max(0, plannedHours - regularHours);
   const roles = Object.entries(counts).map(([role, count]) => {
     const personDays = days.reduce((total, day) => (
       total + (CRANE_ROLES.has(role) && !day.crane ? 0 : day.role_counts[role] ?? count)
     ), 0);
-    return { role, person_days: personDays, rate_cents: rates[role], cost_cents: personDays * rates[role] };
+    const rate = rates[role];
+    const overtimePerDay = Math.round(rate * overtimeHours * (1 + premium / 100) / regularHours);
+    const overtimeCents = personDays * overtimePerDay;
+    return { role, person_days: personDays, rate_cents: rate, overtime_cents: overtimeCents,
+      cost_cents: personDays * rate + overtimeCents };
   });
   const crewCents = roles.reduce((total, role) => total + role.cost_cents, 0);
   const craneCents = craneDays * (craneRate ?? 0);
@@ -139,6 +153,7 @@ export function CostBreakdown({ costs, craneRate, showTotal = true, finalized = 
           <View style={styles.costLabel}>
             <Text style={styles.title}>{entry.role}</Text>
             <Muted>{`${entry.person_days} person-day${entry.person_days === 1 ? '' : 's'} × ${formatCost(entry.rate_cents)}`}</Muted>
+            {entry.overtime_cents ? <Muted>{`Planned overtime · ${formatCost(entry.overtime_cents)}`}</Muted> : null}
           </View>
           <Text style={styles.costAmount}>{formatCost(entry.cost_cents)}</Text>
         </Row>
@@ -240,6 +255,15 @@ export function WorkPlanEstimate({ draft, usesCrane, busy, quote, onChange, onCr
             value={draft.fallbackWorkdays} maxLength={3} editable={!busy}
             onChangeText={(value) => onChange((previous) => ({ ...previous, fallbackWorkdays: value }))} />
         </View> : null}
+        <View style={styles.field}>
+          <Text style={styles.title}>Planned crew hours per workday</Text>
+          <TextInput style={s.input} keyboardType="decimal-pad" accessibilityLabel="Planned crew hours per workday"
+            value={draft.plannedWorkdayHours} maxLength={5} editable={!busy}
+            onChangeText={(value) => onChange((previous) => ({ ...previous, plannedWorkdayHours: value.replace(',', '.') }))} />
+          {plan.planned_workday_hours == null ? <Text style={styles.workdayError}>
+            Enter 1 to 24 hours in 15-minute increments.
+          </Text> : null}
+        </View>
         {usesCrane && onCraneRateChange ? <View style={styles.field}>
           <Text style={styles.title}>Crane rental rate</Text>
           <UsdDailyRateInput value={draft.craneRate} label="Crane rental rate in USD per day"
@@ -265,7 +289,7 @@ export function WorkPlanEstimate({ draft, usesCrane, busy, quote, onChange, onCr
         {costs ? <Button small kind="ghost" style={styles.breakdownButton}
           iconRight={showBreakdown ? 'chevron-up' : 'chevron-down'} title={showBreakdown ? 'Hide breakdown' : 'View breakdown'}
           onPress={() => setShowBreakdown((current) => !current)} />
-          : !invalidCraneWorkdays ? <Muted style={styles.pending}>{pendingMessage}</Muted> : null}
+          : !invalidCraneWorkdays && plan.planned_workday_hours != null ? <Muted style={styles.pending}>{pendingMessage}</Muted> : null}
         {costs && showBreakdown ? <CostBreakdown costs={costs} craneRate={plan.crane_rate_cents} showTotal={false} /> : null}
       </View>}
     </View>
