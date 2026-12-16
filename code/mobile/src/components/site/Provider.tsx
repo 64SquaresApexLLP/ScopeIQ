@@ -149,17 +149,20 @@ export function ProviderBom({ siteId }: { siteId: string }) {
   );
 }
 
-/** The provider's answer in the handshake (agree, or request changes), a request after final approval, and the requests already made.
- *  What is on offer comes from the workflow, so it appears only when the provider can act. */
+/** The provider's handshake actions and previous requests before the BOM is finally approved. */
 export function ProviderReview({ siteId }: { siteId: string }) {
-  const offered = useApi<{ state: string; actions: WorkflowAction[] }>(`/workflow/SITE_SCOPING/${siteId}/actions`);
+  const offered = useApi<{ state: string; actions: WorkflowAction[] }>(`/workflow/SITE_SCOPING/${siteId}/actions`, {
+    pollMs: 5000,
+    keepPolling: (latest) => latest.state !== 'FBA_APPROVED',
+  });
   const view = useApi<ProviderView>(`/sites/${siteId}/provider`);
+  if (offered.data?.state === 'FBA_APPROVED' || view.data?.phase === 'APPROVED') return null;
   const actions = offered.data?.actions ?? [];
   const requests = view.data?.requests ?? [];
   if (!actions.length && !requests.length) return null;
   const reviewing = view.data?.phase === 'REVIEW';
   return (
-    <Card padded={false}>
+    <Card padded={false} style={{ marginTop: space(4) }}>
       <View style={{ padding: space(5), gap: space(2) }}>
         <Text style={{ fontSize: 15.5, fontWeight: '700', color: colors.text }}>{reviewing ? 'Your review' : 'Change requests'}</Text>
         {actions.length ? (

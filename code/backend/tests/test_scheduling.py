@@ -10,6 +10,7 @@ from api.main import create_app
 from api.routers import scheduling
 from scopeiq.common import audit
 from scopeiq.db.repository import SqliteRepository, set_repository
+from scopeiq.services import crew_directory
 
 
 SITE_ID = "TXZZ0501"
@@ -83,6 +84,67 @@ def send_offer(client, *, rates=None, counts=None, method="CLIMB", crane_rate=No
 def send_availability(client, *, dates=DATES):
     return client.post(f"{SITE_PATH}/plan", headers=auth("CX_SP", PROVIDER),
                        json={**dates, "revision": handoff(client)["revision"], "mos_ready": True, "finalized": True})
+
+
+def test_crew_directory_scopes_members_and_reuses_submitted_certificate(schedule_client, monkeypatch, tmp_path):
+    client, _ = schedule_client
+    monkeypatch.setattr(crew_directory, "certificate_path", lambda certificate_id: tmp_path / certificate_id)
+    cxsp, other, pm = auth("CX_SP", PROVIDER), auth("CX_SP", "Other Provider"), auth("PROJECT_MANAGER")
+    directory_path = "/crew-directory"
+    member_data = {"name": "Alex Rivera", "roles": ["Site Supervisor"]}
+    created = client.post(directory_path, headers=cxsp, json=member_data)
+    assert created.status_code == 201, created.text
+    member_id = created.json()["id"]
+    assert client.get(directory_path, headers=other).json()["members"] == []
+    assert client.get(directory_path, headers=pm).status_code == 403
+    member_path = f"{directory_path}/members/{member_id}"
+    assert client.patch(member_path, headers=other, json=member_data).status_code == 404
+    uploaded = client.post(f"{member_path}/certificates", headers=cxsp, data={"name": "Safety training", "expires_on": "2028-01-01"},
+                           files={"file": ("training.pdf", b"training evidence", "application/pdf")})
+    assert uploaded.status_code == 201, uploaded.text
+    certificate = uploaded.json()
+    assert client.get(certificate["url"], headers=other).status_code == 404
+    assert client.get(certificate["url"], headers=cxsp).content == b"training evidence"
+    non_expiring = client.post(f"{member_path}/certificates", headers=cxsp, data={"name": "Site induction", "non_expiring": "true"},
+                               files={"file": ("induction.pdf", b"induction evidence", "application/pdf")})
+    assert non_expiring.status_code == 201, non_expiring.text
+    revision = send_offer(client)
+    selection = {**ROSTER[0], "name": "Stale client name", "directory_member_id": member_id}
+    submit_path = f"{SITE_PATH}/submit-crew"
+    wrong_role = {"revision": revision, "members": [ROSTER[0], {**selection, "role": ROSTER[1]["role"]}]}
+    assert client.post(submit_path, headers=cxsp, json=wrong_role).status_code == 400
+    assert client.patch(member_path, headers=cxsp, json={**member_data, "active": False}).status_code == 200
+    body = {"revision": revision, "members": [selection, ROSTER[1]]}
+    assert client.post(submit_path, headers=cxsp, json=body).status_code == 400
+    assert client.patch(member_path, headers=cxsp, json=member_data).status_code == 200
+    response = client.post(submit_path, headers=cxsp, json=body)
+    assert response.status_code == 200, response.text
+    saved_member = handoff(client)["roster"]["members"][0]
+    assert saved_member["name"] == "Alex Rivera"
+    attachments = {document["name"]: document for document in saved_member["documents"]}
+    assert set(attachments) == {"Safety training", "Site induction"}
+    attachment = attachments["Safety training"]
+    assert attachment["expires_on"] == "2028-01-01"
+    assert client.get(attachment["url"], headers=pm).content == b"training evidence"
+    assert attachments["Site induction"]["non_expiring"] is True
+    assert attachments["Site induction"]["expires_on"] is None
+    assert client.get(attachments["Site induction"]["url"], headers=pm).content == b"induction evidence"
+    assert client.patch(member_path, headers=cxsp, json={**member_data, "name": "Alex R.", "active": False}).status_code == 200
+    assert handoff(client)["roster"]["members"][0]["name"] == "Alex Rivera"
+    assert client.get(attachment["url"], headers=pm).content == b"training evidence"
+
+    source = f"{directory_path}/source-sites/{SITE_ID}"
+    assert client.get(source, headers=other).status_code == 403
+    assert {doc["id"] for doc in client.get(source, headers=cxsp).json()[0]["documents"]} == {
+        doc["document_id"] for doc in attachments.values()
+    }
+    new_member = client.post(directory_path, headers=cxsp, json={**member_data, "name": "Jamie Malik"}).json()
+    import_path = f"{directory_path}/members/{new_member['id']}/import-certificate"
+    import_data = {"site_id": SITE_ID, "document_id": attachment["document_id"], "expires_on": "2028-01-01"}
+    imported = client.post(import_path, headers=cxsp, json=import_data)
+    assert imported.status_code == 201, imported.text
+    assert client.post(import_path, headers=cxsp, json=import_data).json() == imported.json()
+    assert client.get(imported.json()["url"], headers=cxsp).content == b"training evidence"
 
 
 def submit_roster(client, *, members=ROSTER):

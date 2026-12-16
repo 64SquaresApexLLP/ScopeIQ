@@ -19,7 +19,7 @@ from scopeiq.common.audit import AuditTrail
 from scopeiq.common.errors import Conflict, DataAccessError, NotFound, PermissionDenied, ValidationError
 from scopeiq.config import get_settings
 from scopeiq.db.repository import Repository, now_iso
-from scopeiq.services import bom_revisions
+from scopeiq.services import bom_revisions, crew_directory
 
 router = APIRouter(prefix="/scheduling", tags=["scheduling"])
 
@@ -72,6 +72,8 @@ class CrewMemberIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     role: str = Field(min_length=1, max_length=80)
     qualifications: str = Field(default="", max_length=400)
+    directory_member_id: str | None = Field(default=None, max_length=40)
+    directory_certificate_ids: list[uuid.UUID] | None = Field(default=None, max_length=50)
 
 
 class WorkPhaseIn(BaseModel):
@@ -1215,10 +1217,12 @@ def _submit_crew(site_id: str, body: CrewSubmissionIn, user: dict, documents: li
     sid = site["SITE_ID"]
     handoff = _require_handoff_revision(site, body.revision, "RATE_OFFER", "RATE_CHANGE_DECLINED", "CREW_RETURNED")
     offer = handoff["offer"]
-    members = [{"name": " ".join(entry.name.split()), "role": entry.role.strip(),
-                "qualifications": entry.qualifications.strip()} for entry in body.members]
-    names = {member["name"].casefold() for member in members}
-    if "" in names or len(names) != len(members) or Counter(member["role"] for member in members) != Counter(offer["role_counts"]):
+    members = [_submitted_crew_member(sid, entry, user) for entry in body.members]
+    names = Counter(member["name"].casefold() for member in members)
+    directory_ids = [member["directory_member_id"] for member in members if member.get("directory_member_id")]
+    if ("" in names or len(set(directory_ids)) != len(directory_ids)
+            or any(names[member["name"].casefold()] > 1 for member in members if not member.get("directory_member_id"))
+            or Counter(member["role"] for member in members) != Counter(offer["role_counts"])):
         raise ValidationError("Enter a distinct crew member for every position in the PM's offer.")
     created_files: list[Path] = []
     try:
@@ -1248,6 +1252,37 @@ def _submit_crew(site_id: str, body: CrewSubmissionIn, user: dict, documents: li
     return {"status": "sent"}
 
 
+def _submitted_crew_member(site_id: str, entry: CrewMemberIn, user: dict) -> dict:
+    member = {"name": " ".join(entry.name.split()), "role": entry.role.strip(), "qualifications": entry.qualifications.strip()}
+    if not entry.directory_member_id:
+        if entry.directory_certificate_ids:
+            raise ValidationError("Select a directory member before attaching saved certificates.")
+        return member
+    provider = crew_directory.provider_for(user)
+    repository = repo()
+    saved = crew_directory.member_for(repository, provider, entry.directory_member_id)
+    if not saved["ACTIVE"] or member["role"] not in saved["ROLES"]:
+        raise ValidationError("Select an active crew member with the work role required for this slot.")
+    member.update(name=saved["NAME"], directory_member_id=saved["CREW_ID"])
+    certificate_scope = {"PROVIDER": provider, "CREW_ID": saved["CREW_ID"]}
+    if entry.directory_certificate_ids is None:
+        certificates = repository.select(crew_directory.CERTIFICATES, certificate_scope, order_by="CREATED_AT DESC, CERTIFICATE_ID")
+    else:
+        certificates = [repository.get(crew_directory.CERTIFICATES, CERTIFICATE_ID=identifier.hex, **certificate_scope)
+                        for identifier in dict.fromkeys(entry.directory_certificate_ids)]
+    for certificate in certificates:
+        certificate_id = certificate["CERTIFICATE_ID"]
+        crew_directory.certificate_file(certificate_id)
+        attachment_id = uuid.uuid4().hex
+        member.setdefault("documents", []).append({
+            "document_id": attachment_id, "name": certificate["NAME"], "filename": certificate["FILENAME"],
+            "expires_on": certificate["EXPIRES_ON"].isoformat() if isinstance(certificate["EXPIRES_ON"], date) else certificate["EXPIRES_ON"],
+            "non_expiring": certificate["NON_EXPIRING"],
+            "directory_certificate_id": certificate_id, "url": f"/scheduling/sites/{site_id}/crew-roster-documents/{attachment_id}",
+        })
+    return member
+
+
 @router.get("/sites/{site_id}/crew-roster-documents/{document_id}")
 def download_crew_roster_document(site_id: str, document_id: uuid.UUID, inline: bool = False,
                                   user: dict = Depends(require("ADMIN", "PROJECT_MANAGER", "CX_SP"))):
@@ -1260,6 +1295,8 @@ def download_crew_roster_document(site_id: str, document_id: uuid.UUID, inline: 
         for member in roster.get("members", []):
             for document in member.get("documents", []):
                 if document["document_id"] == document_id.hex:
+                    if certificate_id := document.get("directory_certificate_id"):
+                        return _certificate_file(crew_directory.certificate_file(certificate_id), document["filename"], inline)
                     path = _crew_roster_document_directory(sid) / document_id.hex
                     if not path.is_file():
                         raise NotFound("Crew roster document not found.")
@@ -1393,7 +1430,8 @@ def save_crew_plan(site_id: str, body: CrewPlanIn, user: dict = Depends(_require
     if plan.planned_workday_hours is None:
         previous_plan = previous.get("work_plan") or offer.get("work_plan") or {}
         plan = plan.model_copy(update={"planned_workday_hours": previous_plan.get("planned_workday_hours")})
-    members = [{**member, "id": _version([sid, handoff["scope_id"], member["role"], member["name"].casefold()])}
+    members = [{**member, "id": _version([sid, handoff["scope_id"], member["role"],
+                                        member.get("directory_member_id") or member["name"].casefold()])}
                for member in handoff["roster"]["members"]]
     crew = {
         **_scope_fields(site), "scope_id": handoff["scope_id"], "offer_id": offer["id"],

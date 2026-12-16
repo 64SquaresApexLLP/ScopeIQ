@@ -4,7 +4,8 @@ import { ApiError, api } from '../../lib/api';
 import { formatDate, parseCalendarDate } from '../../lib/format';
 import { mutateApi, useApi } from '../../lib/useApi';
 import { colors, radius, space } from '../theme';
-import { Badge, Button, Card, ErrorView, Loading, Muted, Row, Stat, s } from '../ui';
+import { Badge, Button, ErrorView, Loading, Muted, Row, Stat, s } from '../ui';
+import { TimelineSection } from './TimelineSection';
 import { formatCost, standardCrewPayTerms } from './WorkPlan';
 
 type DailyHoursRole = 'CX_SP' | 'PROJECT_MANAGER' | 'ADMIN';
@@ -17,7 +18,7 @@ type DailyReport = {
   status: 'SUBMITTED' | 'CHANGES_REQUESTED' | 'APPROVED'; revision: string; entries: ReportEntry[];
   labor_cents: number; review_note?: string;
 };
-type Budget = { original_cents: number; approved_labor_cents: number; pending_labor_cents: number; forecast_cents: number };
+type Budget = { original_cents: number; approved_labor_cents: number; pending_labor_cents: number };
 type Workday = {
   available: true; work_date: string; start_date: string; latest_date: string; schedule_version: string;
   can_enter: boolean; planned_hours: number; members: Member[]; report: DailyReport | null;
@@ -177,9 +178,9 @@ export function DailyCrewHours({ siteId, role }: { siteId: string; role: DailyHo
     pollMs: 15_000, keepPolling: () => true,
   });
   const day = result.data?.available ? result.data : null;
+  const approvedDayCost = day?.report?.status === 'APPROVED' ? day.report.labor_cents : 0;
 
-  return <Card style={styles.group}>
-    <Text accessibilityRole="header" style={styles.heading}>Daily Crew Hours</Text>
+  return <TimelineSection title="Daily Crew Hours">
     {result.error ? <ErrorView error={result.error} onRetry={result.reload} /> : null}
     {!result.data && !result.error ? <Loading rows={2} /> : null}
     {result.data?.available === false ? <Muted>Daily crew hours open after work dates are approved and the crew plan is finalized.</Muted> : null}
@@ -187,11 +188,11 @@ export function DailyCrewHours({ siteId, role }: { siteId: string; role: DailyHo
       {day.budget ? <>
         <Row style={styles.wrap}>
           <Stat label="Original budget" value={formatCost(day.budget.original_cents)} />
-          <Stat label="Approved crew cost" value={formatCost(day.budget.approved_labor_cents)} />
+          <Stat label="Approved Crew Cost" value={formatCost(approvedDayCost)} />
           <Stat label="Pending crew cost" value={formatCost(day.budget.pending_labor_cents)} />
-          <Stat label="Forecast total" value={formatCost(day.budget.forecast_cents)} />
+          <Stat label="Actual Crew Cost So Far" value={formatCost(day.budget.approved_labor_cents)} />
         </Row>
-        <Muted>The forecast uses approved crew costs for reviewed days and planned costs for the rest, including crane rental.</Muted>
+        <Muted>{`Approved Crew Cost is for ${formatDate(day.work_date)}. Actual Crew Cost So Far includes all approved days.`}</Muted>
       </> : null}
       <Row style={styles.wrap}>
         <Button small kind="secondary" title="Previous day" disabled={day.work_date <= day.start_date}
@@ -208,12 +209,11 @@ export function DailyCrewHours({ siteId, role }: { siteId: string; role: DailyHo
       <DailyHoursDay key={`${day.schedule_version}:${day.work_date}:${day.report?.revision ?? ''}`}
         path={path} day={day} role={role} reload={() => result.reload(true)} />
     </> : null}
-  </Card>;
+  </TimelineSection>;
 }
 
 const styles = StyleSheet.create({
   group: { gap: space(3) },
-  heading: { color: colors.text, fontSize: 17, fontWeight: '700' },
   label: { color: colors.text, fontSize: 14, fontWeight: '600' },
   member: { gap: space(2), borderColor: colors.border, borderWidth: 1, borderRadius: radius.md, padding: space(3) },
   name: { flex: 1, minWidth: 140 },

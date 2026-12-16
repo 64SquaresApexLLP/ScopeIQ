@@ -1,18 +1,21 @@
-import * as DocumentPicker from 'expo-document-picker';
 import React, { useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { api, ApiError, authedUrl } from '../../lib/api';
-import { appendDocumentFile } from '../../lib/documentUpload';
 import { formatDate, label, roleLabel, when } from '../../lib/format';
 import { colors, font, radius, space, tint } from '../theme';
-import { Banner, Button, Card, Chips, ErrorView, Icon, IconBadge, Muted, Row, s } from '../ui';
+import { Banner, Button, Chips, ErrorView, Icon, IconBadge, Muted, Row, s } from '../ui';
+import { certificateExpiryLabel, CrewDirectoryPicker } from './CrewDirectoryPicker';
+import type { DirectoryMember } from './CrewDirectoryPicker';
 import { isPhaseComplete, PhaseStaffing } from './PhaseStaffing';
+import { TimelineSection } from './TimelineSection';
 import { compareCrewRoles, CostBreakdown, createWorkPlanDraft, defaultCraneRentalRateCents, formatCost, nonCraneRoles, parseRate, prepareWorkPlan, standardCrewPayTerms, UsdDailyRateInput, WorkPlanEstimate } from './WorkPlan';
 import type { WorkPhase, WorkPlan } from './WorkPlan';
 
 type Rates = Record<string, number>;
 type CrewPayTerms = { workday_hours: number; overtime_premium_percent: number };
-type Member = { name: string; role: string; qualifications: string; documents?: { document_id: string; name: string; url: string }[] };
+type Member = { name: string; role: string; qualifications: string; documents?: {
+  document_id?: string; name: string; url: string; expires_on?: string | null; non_expiring?: boolean;
+}[] };
 type SubmittedRoster = { members: Member[]; submitted_at?: string; submitted_by?: string };
 type Availability = { material_date?: string; crew_date?: string; crane_date?: string; mos_ready?: boolean; notes?: string };
 type Scope = {
@@ -103,9 +106,7 @@ function useSchedulingAction(siteId: string, reload: Reload) {
     setBusy(true);
     setError(null);
     try {
-      const path = `/scheduling/sites/${siteId}/${action}`;
-      if (body instanceof FormData) await api.upload(path, body);
-      else await api.post(path, body);
+      await api.post(`/scheduling/sites/${siteId}/${action}`, body);
       await reload(true);
       return true;
     } catch (e) {
@@ -139,9 +140,9 @@ function ConstructionSchedulePhases({ siteId, scope, preview, role, hasProvider,
   const dayLabel = (days: number) => `${days} ${days === 1 ? 'day' : 'days'}`;
   const canSend = total != null && total > 0 && total <= 366 && hasProvider && !busy;
 
-  return <Card padded={false}>
+  return <TimelineSection title="Construction Schedule Phases" bodyStyle={{ padding: 0, gap: 0 }}
+    summary={total == null ? undefined : <Muted>{dayLabel(total)}</Muted>}>
     <View style={{ padding: space(4), borderBottomWidth: 1, borderBottomColor: colors.border }}>
-      <Text accessibilityRole="header" style={title}>Construction Schedule Phases</Text>
       <Muted>{canPrepare && pending.length ? 'Enter estimated days for each pending phase.'
         : 'Each phase is rounded up to a full working day.'}</Muted>
     </View>
@@ -176,7 +177,7 @@ function ConstructionSchedulePhases({ siteId, scope, preview, role, hasProvider,
           onPress={() => send('ready', { estimated_work_days: total, phase_days: phaseDays })} />
       </> : role === 'SCOPER' ? <Muted>Sent to Project Manager.</Muted> : null}
     </View>
-  </Card>;
+  </TimelineSection>;
 }
 
 function suggestedActivities(scope?: Scope | null) {
@@ -235,7 +236,7 @@ function RosterHeader({ children }: { children: string }) {
   </Row>;
 }
 
-function Roster({ members, inlineDocuments = false }: { members: Member[]; inlineDocuments?: boolean }) {
+export function Roster({ members, inlineDocuments = false }: { members: Member[]; inlineDocuments?: boolean }) {
   const sortedMembers = [...members].sort((first, second) => compareCrewRoles(first.role, second.role));
 
   return <View style={rosterStyles.list}>
@@ -244,30 +245,22 @@ function Roster({ members, inlineDocuments = false }: { members: Member[]; inlin
         <Text style={rosterStyles.memberTitle}>{member.name}</Text>
         <Muted>{`${member.role}${member.qualifications ? ` · ${member.qualifications}` : ''}`}</Muted>
       </View>
-      {member.documents?.map((document) => <Button key={document.document_id} small kind="secondary" icon="file-text"
-        title={document.name} style={rosterStyles.documentAction}
-        onPress={() => Linking.openURL(authedUrl(inlineDocuments ? `${document.url}?inline=true` : document.url))} />)}
+      {member.documents?.map((document) => <Row key={document.document_id ?? document.url} style={{ gap: space(2) }}>
+        <Button small kind="secondary" icon="file-text" title={document.name} style={rosterStyles.documentAction}
+          onPress={() => Linking.openURL(authedUrl(inlineDocuments ? `${document.url}?inline=true` : document.url))} />
+        {document.expires_on !== undefined || document.non_expiring !== undefined ? <Muted>{certificateExpiryLabel(document)}</Muted> : null}
+      </Row>)}
     </View>)}
   </View>;
 }
 
 export function SchedulingActivity({ history, scopeId }: { history: Event[]; scopeId?: string }) {
-  const [expanded, setExpanded] = useState(false);
   const visibleHistory = history.filter((event) => Object.hasOwn(eventTitles, event.action));
   const first = visibleHistory.find((event) => event.id === scopeId)
     ?? visibleHistory.find((event) => event.action === 'SCHEDULING_READY') ?? visibleHistory[0];
-  const latest = visibleHistory[visibleHistory.length - 1];
-  const entries = !first ? [] : expanded
-    ? [first, ...visibleHistory.filter((event) => event.id !== first.id)]
-    : first.id === latest.id ? [first] : [first, latest];
-  const hasDetails = visibleHistory.length > 1 || visibleHistory.some((event) => event.action !== 'SCHEDULING_READY');
+  const entries = first ? [first, ...visibleHistory.filter((event) => event.id !== first.id)] : [];
 
-  return <Card style={{ gap: space(3) }}>
-    <Row style={{ gap: space(2), justifyContent: 'space-between', flexWrap: 'wrap' }}>
-      <Text accessibilityRole="header" style={title}>Scheduling activity</Text>
-      {hasDetails ? <Button small kind="secondary" icon={expanded ? 'chevron-up' : 'chevron-down'}
-        title={expanded ? 'Show summary' : 'Show all activity'} onPress={() => setExpanded(!expanded)} /> : null}
-    </Row>
+  return <TimelineSection title="Scheduling activity">
     {entries.length ? entries.map((event) => <Row key={event.id} style={offerStyles.activityEntry}>
       <View style={offerStyles.activityIcon}>
         <Icon name={event.action === 'SCHEDULING_READY' ? 'send' : 'clock'} size={15} color={colors.accent} />
@@ -275,20 +268,18 @@ export function SchedulingActivity({ history, scopeId }: { history: Event[]; sco
       <View style={{ flex: 1, minWidth: 0, gap: space(1) }}>
         <Text style={title}>{eventTitles[event.action]}</Text>
         <Muted>{`${roleLabel(event.role)} · ${event.by} · ${when(event.at)}`}</Muted>
-        {expanded ? <>
-          {event.role_rates_cents ? <RatesSummary rates={event.role_rates_cents} counts={event.role_counts} crane={event.crane_rate_cents} /> : null}
-          {event.reason || event.note ? <Text style={{ color: colors.text }}>{event.reason || event.note}</Text> : null}
-          {event.members ? <Roster members={event.members} inlineDocuments /> : null}
-          {event.availability ? <Muted>{`Crew available ${formatDate(event.availability.crew_date) ?? '—'} · Material ${formatDate(event.availability.material_date) ?? '—'}${event.availability.crane_date ? ` · Equipment ${formatDate(event.availability.crane_date) ?? '—'}` : ''}`}</Muted> : null}
-          {event.availability?.notes ? <Muted>{event.availability.notes}</Muted> : null}
-          {event.start_date ? <Muted>{`Work dates · ${formatDate(event.start_date) ?? '—'} to ${formatDate(event.work_end_date ?? event.start_date) ?? '—'}`}</Muted> : null}
-          {event.review_note ? <Muted>{event.review_note}</Muted> : null}
-          {event.estimated_budget_cents != null ? <Muted>{`Estimated offer · ${event.planned_work_days} working day(s) · ${formatCost(event.estimated_budget_cents)}`}</Muted> : null}
-          {event.budget_cents != null ? <Text style={title}>{`Final budget · ${formatCost(event.budget_cents)}`}</Text> : null}
-        </> : null}
+        {event.role_rates_cents ? <RatesSummary rates={event.role_rates_cents} counts={event.role_counts} crane={event.crane_rate_cents} /> : null}
+        {event.reason || event.note ? <Text style={{ color: colors.text }}>{event.reason || event.note}</Text> : null}
+        {event.members ? <Roster members={event.members} inlineDocuments /> : null}
+        {event.availability ? <Muted>{`Crew available ${formatDate(event.availability.crew_date) ?? '—'} · Material ${formatDate(event.availability.material_date) ?? '—'}${event.availability.crane_date ? ` · Equipment ${formatDate(event.availability.crane_date) ?? '—'}` : ''}`}</Muted> : null}
+        {event.availability?.notes ? <Muted>{event.availability.notes}</Muted> : null}
+        {event.start_date ? <Muted>{`Work dates · ${formatDate(event.start_date) ?? '—'} to ${formatDate(event.work_end_date ?? event.start_date) ?? '—'}`}</Muted> : null}
+        {event.review_note ? <Muted>{event.review_note}</Muted> : null}
+        {event.estimated_budget_cents != null ? <Muted>{`Estimated offer · ${event.planned_work_days} working day(s) · ${formatCost(event.estimated_budget_cents)}`}</Muted> : null}
+        {event.budget_cents != null ? <Text style={title}>{`Final budget · ${formatCost(event.budget_cents)}`}</Text> : null}
       </View>
     </Row>) : <Muted>Waiting for the Scoper to send the construction schedule.</Muted>}
-  </Card>;
+  </TimelineSection>;
 }
 
 function CrewHeadcountInput({ name, count, busy, onChange }: {
@@ -395,19 +386,20 @@ export function TimelineConversation({ siteId, role, provider, initialThread, me
   const contact = role === 'ADMIN' ? selected.label : 'Admin';
   const thread = messages.filter((item) => (item.participant_role ?? 'PROJECT_MANAGER') === participant);
   if (role !== 'ADMIN' && !thread.some((item) => item.role === 'ADMIN')) return null;
-  return <Card style={{ gap: space(2) }}>
-    <Text accessibilityRole="header" style={title}>{role === 'ADMIN' ? 'Timeline conversations' : 'Conversation with Admin'}</Text>
+  return <TimelineSection title={role === 'ADMIN' ? 'Timeline conversations' : 'Conversation with Admin'} openOnLink={!!initialThread}>
     {role === 'ADMIN' ? <Chips options={options} value={selected.key} onChange={setSelection} /> : null}
     <ProjectMessageThread key={`${participant}:${replyTo ?? ''}`} siteId={siteId} toRole={role === 'ADMIN' ? participant : 'ADMIN'}
       contact={contact} messages={thread} replyTo={replyTo} reload={reload} />
-  </Card>;
+  </TimelineSection>;
 }
 
-export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, plannedCraneDays, activities, reload, renderSubmittedRoster }: {
+export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, plannedCraneDays, workEnd, activities, reload,
+  renderSubmittedRoster, openSubmittedRoster = false }: {
   siteId: string; role: Role; handoff: Handoff; hasProvider: boolean;
   crewPlan?: { finalized?: boolean; version?: string | null; work_plan?: WorkPlan | null } | null;
-  plannedCraneDays?: number | null; activities: string[]; reload: Reload;
+  plannedCraneDays?: number | null; workEnd?: string | null; activities: string[]; reload: Reload;
   renderSubmittedRoster?: (roster: SubmittedRoster | null | undefined) => React.ReactNode;
+  openSubmittedRoster?: boolean;
 }) {
   const { scope, offer, rate_request: request, revision, roster } = handoff;
   const crewFinalized = crewPlan?.finalized === true;
@@ -430,9 +422,8 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
   const requestedCraneRate = request?.crane_rate_cents ?? offer?.crane_rate_cents ?? null;
   const [craneRate, setCraneRate] = useState(() => ((requestedCraneRate ?? defaultCraneRentalRateCents) / 100).toFixed(2));
   const [planDraft, setPlanDraft] = useState(() => createWorkPlanDraft(offer?.work_plan, suggestedActivities(scope)));
-  const [members, setMembers] = useState<Record<string, Member>>({});
-  const [rosterFiles, setRosterFiles] = useState<Record<string, DocumentPicker.DocumentPickerAsset[]>>({});
-  const [pickerError, setPickerError] = useState<Error | null>(null);
+  const [members, setMembers] = useState<Record<string, DirectoryMember | null>>({});
+  const [directorySlot, setDirectorySlot] = useState<{ key: string; role: string } | null>(null);
   const { busy, error, send } = useSchedulingAction(siteId, reload);
   const provider = role === 'CX_SP';
   const pmCanOffer = pm && !!scope && !!revision && !roster;
@@ -460,40 +451,23 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
   const displayedDays = displayedPlan?.days.length;
   const requestedCosts = request && !request.crew_change_requested && offer
     ? offerCosts(offer, request.role_rates_cents, requestedCraneRate) : null;
-  const proposedTotal = providerMayRespond && countering && offer && proposalComplete
-    ? offerCosts(offer, Object.fromEntries(proposed), proposedCraneRate)?.total_cents : null;
+  const proposedCosts = providerMayRespond && countering && offer && proposalComplete
+    ? offerCosts(offer, Object.fromEntries(proposed), proposedCraneRate) : null;
   const crewSlots = Object.entries(offer?.role_counts ?? {}).flatMap(([role, count]) => Array.from(
     { length: count }, (_, index) => ({ key: `${role}:${index}`, role, index })));
-  const filled = crewSlots.map(({ key }) => members[key]).filter((member) => member?.name.trim());
-  const updateMember = (key: string, role: string, fields: Partial<Member>) => setMembers((previous) => ({
-    ...previous, [key]: { ...(previous[key] ?? { name: '', qualifications: '', role }), ...fields },
-  }));
-  const attachRosterDocuments = async (key: string) => {
-    setPickerError(null);
-    try {
-      const result = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true, multiple: true });
-      if (!result.canceled) setRosterFiles((previous) => ({ ...previous, [key]: [...(previous[key] ?? []), ...result.assets] }));
-    } catch (error) {
-      setPickerError(error instanceof Error ? error : new Error('Could not select crew documents.'));
-    }
-  };
+  const filled = crewSlots.flatMap(({ key, role }) => {
+    const member = members[key];
+    return member ? [{ name: member.name, role, directory_member_id: member.id }] : [];
+  });
   const submitRoster = () => {
-    const roster = { revision, members: filled };
-    const attachments = crewSlots.flatMap(({ key }, index) => (rosterFiles[key] ?? []).map((file) => ({ file, index })));
-    if (!attachments.length) return send('submit-crew', roster);
-
-    const form = new FormData();
-    form.append('roster', JSON.stringify({ ...roster, file_member_indexes: attachments.map(({ index }) => index) }));
-    attachments.forEach(({ file }) => appendDocumentFile(form, 'files', file));
-    return send('submit-crew-with-documents', form);
+    if (filled.length === crewSlots.length) return send('submit-crew', { revision, members: filled });
   };
 
   return <>
     {!provider && (scope || handoff.scope_preview) ? <ConstructionSchedulePhases siteId={siteId}
       scope={scope} preview={handoff.scope_preview} role={role} hasProvider={hasProvider} reload={reload} /> : null}
 
-    {(pm || provider) ? <Card style={{ gap: space(4) }}>
-      <Text accessibilityRole="header" style={title}>{crewFinalized ? 'Finalized crew and budget' : 'Crew rate offer'}</Text>
+    {(pm || provider) ? <TimelineSection title={crewFinalized ? 'Finalized crew and budget' : 'Crew rate offer'} bodyStyle={{ gap: space(4) }}>
       {!scope && !offer && !crewFinalized ? <Muted>{pm ? 'Waiting for the Scoper’s crew plan and estimated working days.' : 'Waiting for a rate offer from the Project Manager.'}</Muted> : null}
       {scope || offer ? <Row>
         <Text style={title}>Access method</Text>
@@ -514,13 +488,17 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
       {crewFinalized || showSentOffer ? <>
         {displayedDays ? <Muted>{`${crewFinalized ? 'Working days' : 'Offered working days'} · ${displayedDays}`}</Muted> : null}
         {displayedPlan?.planned_workday_hours != null ? <Muted>{`Planned crew hours per workday · ${displayedPlan.planned_workday_hours}`}</Muted> : null}
-        {displayedCosts ? <CostBreakdown costs={displayedCosts} craneRate={displayedPlan?.crane_rate_cents ?? null} finalized={crewFinalized} />
+        {displayedCosts ? <TimelineSection title="Budget breakdown">
+          <CostBreakdown costs={displayedCosts} craneRate={displayedPlan?.crane_rate_cents ?? null}
+            days={displayedPlan?.days} roleCounts={offer?.role_counts} finalized={crewFinalized} />
+        </TimelineSection>
           : offer ? <RatesSummary rates={offer.role_rates_cents} counts={offer.role_counts} crane={offer.crane_rate_cents} /> : null}
       </> : null}
       {request && !request.crew_change_requested ? <View style={panel}>
         <Text style={title}>Proposed pricing</Text>
         {requestedCosts
-          ? <CostBreakdown costs={requestedCosts} craneRate={requestedCraneRate} />
+          ? <CostBreakdown costs={requestedCosts} craneRate={requestedCraneRate}
+            days={offer?.work_plan?.days} roleCounts={offer?.role_counts} totalLabel="Proposed total" />
           : <RatesSummary rates={request.role_rates_cents} crane={requestedCraneRate} />}
       </View> : null}
       {offer && pmCanOffer && !request && handoff.action !== 'CREW_RETURNED' ? <Row>
@@ -543,10 +521,8 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
               onCraneRateChange={setCraneRate} onChange={setPlanDraft} />
           </View> : null}
         </Row>
-        {proposedTotal != null ? <Row style={offerStyles.proposedTotal}>
-          <Text style={title}>Proposed total</Text>
-          <Text accessibilityLiveRegion="polite" style={offerStyles.proposedAmount}>{formatCost(proposedTotal)}</Text>
-        </Row> : null}
+        {proposedCosts ? <CostBreakdown costs={proposedCosts} craneRate={proposedCraneRate}
+          days={offer?.work_plan?.days} roleCounts={offer?.role_counts} totalLabel="Proposed total" /> : null}
       </> : null}
       {handoff.offer_messages?.length ? <OfferMessages messages={handoff.offer_messages} waitingForReply={provider && !!request} /> : null}
       {pm && quote ? <View style={offerStyles.offerFooter}>
@@ -574,30 +550,34 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
               ...(!proposalChanged ? { crew_change_requested: true } : {}), reason })} />
         </> : <View style={rosterStyles.section}>
           <RosterHeader>Crew roster</RosterHeader>
-          {crewSlots.map(({ key, role, index }, position) => <View key={key} style={[rosterStyles.member, position > 0 && rosterStyles.divider]}>
-            <Text style={[rosterStyles.memberTitle, rosterStyles.roleLabel]}>{`${role} ${index + 1}`}</Text>
-            <Row style={rosterStyles.fields}>
-              <TextInput style={[s.input, rosterStyles.field]} placeholderTextColor={colors.muted}
-                accessibilityLabel={`${role} ${index + 1} name`} placeholder={`${role} ${index + 1} name`}
-                value={members[key]?.name ?? ''} maxLength={120} editable={!busy}
-                onChangeText={(name) => updateMember(key, role, { name })} />
-              <TextInput style={[s.input, rosterStyles.field]} placeholderTextColor={colors.muted}
-                accessibilityLabel={`${role} ${index + 1} qualifications`} placeholder="Qualifications / certifications"
-                value={members[key]?.qualifications ?? ''} maxLength={400} editable={!busy}
-                onChangeText={(qualifications) => updateMember(key, role, { qualifications })} />
-            </Row>
-            {(rosterFiles[key] ?? []).map((file, fileIndex) => <Row key={`${file.uri}:${fileIndex}`} style={rosterStyles.attachment}>
-              <Icon name="file-text" size={16} color={colors.accent} />
-              <Muted style={rosterStyles.filename}>{file.name}</Muted>
-              <Button small kind="ghost" title="Remove" disabled={busy} onPress={() => setRosterFiles((previous) => ({
-                ...previous, [key]: (previous[key] ?? []).filter((_, position) => position !== fileIndex),
-              }))} />
-            </Row>)}
-            <Button small kind="secondary" icon="upload" title="Attach documents" disabled={busy}
-              style={rosterStyles.documentAction} onPress={() => attachRosterDocuments(key)} />
-          </View>)}
+          {crewSlots.map(({ key, role, index }, position) => {
+            const member = members[key];
+            return <View key={key} style={[rosterStyles.member, position > 0 && rosterStyles.divider]}>
+              <Row style={rosterStyles.selectionRow}>
+                <Text style={[rosterStyles.memberTitle, rosterStyles.roleLabel]}>{`${role} ${index + 1}`}</Text>
+                <Button small kind="secondary" icon="users" title={member ? 'Change selection' : 'Select from Crew Directory'}
+                  disabled={busy} onPress={() => setDirectorySlot({ key, role })} />
+              </Row>
+              {member ? <View style={rosterStyles.memberDetails}>
+                <Text style={rosterStyles.memberTitle}>{member.name}</Text>
+                <Muted>{member.id}</Muted>
+                {member.certificates.length ? member.certificates.map((certificate) => (
+                  <Row key={certificate.id} style={rosterStyles.certificatePreview}>
+                    <Icon name="file-text" size={15} color={colors.accent} />
+                    <Muted style={rosterStyles.certificateLabel}>{`${certificate.name} · ${certificateExpiryLabel(certificate)}`}</Muted>
+                  </Row>
+                )) : <Muted>No saved certificates</Muted>}
+              </View> : null}
+            </View>;
+          })}
+          {directorySlot ? <CrewDirectoryPicker role={directorySlot.role} workEnd={workEnd}
+            taken={Object.entries(members).flatMap(([key, member]) => key !== directorySlot.key && member ? [member.id] : [])}
+            memberId={members[directorySlot.key]?.id}
+            close={() => setDirectorySlot(null)} choose={(member) => {
+              setMembers((previous) => ({ ...previous, [directorySlot.key]: member }));
+              setDirectorySlot(null);
+            }} /> : null}
           <View style={[rosterStyles.footer, rosterStyles.divider]}>
-            {pickerError ? <ErrorView error={pickerError} /> : null}
             <Row style={rosterStyles.submitRow}>
               <Button icon="send" title="Accept rates and submit crew"
                 disabled={busy || filled.length !== crewSlots.length}
@@ -611,10 +591,6 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
           crewVersion={crewPlan?.version} workPlan={crewPlan?.work_plan} members={roster.members}
           activities={activities} reload={reload} />
       ) : null}
-      {submittedRoster ? <View style={rosterStyles.section}>
-        <RosterHeader>{pm ? 'Received certificates' : 'Crew submitted by CX SP'}</RosterHeader>
-        {submittedRoster}
-      </View> : null}
       {pm && (request || (roster && !crewFinalized)) ? <>
         <TextInput style={s.input} accessibilityLabel={request ? 'Reason for declining changes' : 'Reason for returning the crew'}
           placeholder={request ? 'Explain why you’re declining the requested changes' : 'Reason for returning the crew'}
@@ -623,7 +599,11 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
           disabled={busy || !reason.trim()} onPress={() => send(request ? 'decline-rate-change' : 'return-crew', { revision, reason })} />
       </> : null}
       {error ? <ErrorView error={error} /> : null}
-    </Card> : null}
+    </TimelineSection> : null}
+    {(pm || provider) && submittedRoster ? <TimelineSection title={pm ? 'Received certificates' : 'Submitted Documents'}
+      openOnLink={openSubmittedRoster} bodyStyle={{ padding: 0 }}>
+      {submittedRoster}
+    </TimelineSection> : null}
 
   </>;
 }
@@ -653,8 +633,6 @@ const offerStyles = StyleSheet.create({
   rateColumn: { flexBasis: 102, flexShrink: 1, flexGrow: 0.8, minWidth: 75, maxWidth: 145 },
   rateRole: { color: colors.text, fontSize: 13.5, fontWeight: '600' },
   offerFooter: { gap: space(2), paddingTop: space(3), borderTopWidth: 1, borderTopColor: colors.border },
-  proposedTotal: { justifyContent: 'space-between', padding: space(3), borderRadius: radius.md, backgroundColor: tint.info.bg },
-  proposedAmount: { ...title, color: tint.info.fg, fontVariant: ['tabular-nums'] },
   offerNote: { minHeight: 56, paddingTop: space(2), textAlignVertical: 'top' },
 });
 
@@ -674,10 +652,9 @@ const rosterStyles = StyleSheet.create({
   memberTitle: { ...title, fontSize: 14, lineHeight: 20 },
   roleLabel: { color: colors.accent },
   divider: { borderTopWidth: 1, borderTopColor: colors.border },
-  fields: { gap: space(3) },
-  field: { flexGrow: 1, flexShrink: 1, flexBasis: 220, minWidth: 0, maxWidth: '100%' },
-  attachment: { paddingLeft: space(2.5), paddingRight: space(1), borderRadius: radius.sm, backgroundColor: colors.surfaceAlt },
-  filename: { flex: 1, minWidth: 0 },
+  selectionRow: { justifyContent: 'space-between', gap: space(2) },
+  certificatePreview: { flexWrap: 'nowrap', gap: space(1.5) },
+  certificateLabel: { flex: 1, minWidth: 0 },
   documentAction: { alignSelf: 'flex-start' },
   footer: { gap: space(2), padding: space(4), backgroundColor: colors.surfaceAlt },
   submitRow: { justifyContent: 'flex-end' },

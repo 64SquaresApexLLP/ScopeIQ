@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from api.deps import internal_only, scoping_only
-from api.routers import admin, auth, bom, daily_hours, discrepancies, documents, estimate, pipeline, redlines, scheduling, sharepoint, sites, workflow
+from api.routers import admin, auth, bom, crew_directory, daily_hours, discrepancies, documents, estimate, pipeline, redlines, scheduling, sharepoint, sites, workflow
 from scopeiq.common.context import RunContext, current, reset_context, set_context
 from scopeiq.common.errors import AppError, ErrorRecorder
 from scopeiq.common.logging import configure_logging, get_logger, payloads_enabled
@@ -94,6 +94,7 @@ def create_app() -> FastAPI:
     for r in (auth, sites, documents, pipeline, discrepancies, redlines, bom, estimate, workflow, admin, sharepoint, scheduling):
         app.include_router(r.router, dependencies=[Depends(scoping_only)] if r in workbench else [Depends(internal_only)] if r in internal else [])
     app.include_router(daily_hours.router)
+    app.include_router(crew_directory.router)
 
     out = Path(st.path("paths.output_dir"))
     out.mkdir(parents=True, exist_ok=True)

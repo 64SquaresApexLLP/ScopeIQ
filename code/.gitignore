@@ -8,6 +8,7 @@ mobile/dist/
 output/logs/
 output/exports/
 output/uploads/
+crew_directory_uploads/
 *.db-wal
 *.db-shm
 .venv

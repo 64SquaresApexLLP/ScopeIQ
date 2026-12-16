@@ -47,7 +47,9 @@ def _action_roles(transition: dict) -> tuple[list[str], bool]:
 class WorkflowEngine:
     def __init__(self, ref: ReferenceData, repo: Repository):
         self.ref, self.repo = ref, repo
-        self.transitions = ref.rows("workflow_transitions")
+        # Existing databases may still have the retired post-approval request transition.
+        self.transitions = [t for t in ref.rows("workflow_transitions")
+                            if (t["ENTITY_TYPE"], t["FROM_STATE"], t["ACTION"]) != ("SITE_SCOPING", "FBA_APPROVED", "REQUEST_CHANGES")]
         self.states = ref.rows("workflow_states")
 
     # ---------------------------------------------------------------- queries

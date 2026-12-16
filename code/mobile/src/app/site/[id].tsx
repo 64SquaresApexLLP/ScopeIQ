@@ -124,7 +124,7 @@ export default function Site() {
               {isSp && activeTab === 'drawings' && <ProviderDrawings siteId={id} />}
               {isSp && activeTab === 'scope' && <ProviderScope siteId={id} />}
               {isSp && activeTab === 'bom' && <ProviderBom siteId={id} />}
-              {isSp && <View style={{ marginTop: space(4) }}><ProviderReview siteId={id} /></View>}
+              {isSp && <ProviderReview siteId={id} />}
             </View>
           )}
         </ScrollView>

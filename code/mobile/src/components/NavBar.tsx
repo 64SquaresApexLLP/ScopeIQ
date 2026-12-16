@@ -34,6 +34,7 @@ function useNavItems(): NavItem[] {
   if (user?.role === 'CX_SP') {
     items.push({ name: 'index', href: '/(tabs)', icon: 'map-pin', label: 'Sites' });
     items.push({ name: 'scheduling', href: '/(tabs)/scheduling', icon: 'calendar', label: 'Timeline' });
+    items.push({ name: 'crew-directory', href: '/(tabs)/crew-directory', icon: 'users', label: 'Crew Directory' });
     items.push({ name: 'inbox', href: '/(tabs)/inbox', icon: 'inbox', label: 'Inbox' });
     return items;
   }

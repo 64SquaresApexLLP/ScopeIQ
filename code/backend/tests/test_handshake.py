@@ -194,9 +194,8 @@ def test_a_provider_is_given_final_drawings_and_from_the_handshake_the_scope_and
     assert names({"drawings": client.get(f"/sites/{site}/documents", headers=sp).json()["documents"]}) == [f"{site}_cd2.pdf"]
 
 
-def test_a_provider_requests_changes_in_the_handshake_and_after_final_approval(client):
-    """In the handshake a request goes back to scoping and the locked revision gives way to the next one. After final approval the approved revision is
-    never touched: the site is reopened for rework and the next revision is approved again. Never at any other time, and only by the site's own provider."""
+def test_a_provider_requests_changes_during_the_handshake_only(client):
+    """A request during provider review sends the package back to scoping. Final approval closes provider requests."""
     site = "TXRQ0001"
     _site(site, SP_COMPANIES["sp_prairie"], "IN_REVIEW")
     _revision(site, 1, "GENERATED", "DRAFT", False)
@@ -206,13 +205,13 @@ def test_a_provider_requests_changes_in_the_handshake_and_after_final_approval(c
     step = lambda h, action, **kw: client.post(f"/workflow/SITE_SCOPING/{site}/transition", json={"action": action, **kw}, headers=h)
     ask = lambda **kw: step(sp, "REQUEST_CHANGES", **kw)
     state = lambda: client.get(f"/sites/{site}", headers=admin).json()["site"]["WORKFLOW_STATE"]
-    words = ["The drawing shows the mount on the wrong leg", "Ground-level cabinet moved to the east pad"]
+    comment = "The drawing shows the mount on the wrong leg"
 
     assert ask(reason_code="RC-SP-REQUEST", comment="x").status_code == 409                   # not while it is being reviewed: the handshake has not begun
     assert step(reviewer, "SUBMIT_TO_SP").status_code == 200
     assert step(other, "REQUEST_CHANGES", reason_code="RC-SP-REQUEST", comment="x").status_code == 403 and step(scoper, "REQUEST_CHANGES", reason_code="RC-SP-REQUEST", comment="x").status_code == 403
     assert ask().status_code == 400 and ask(reason_code="RC-SP-REQUEST").status_code == 400    # a reason and its own words
-    assert ask(reason_code="RC-SP-REQUEST", comment=words[0]).status_code == 200
+    assert ask(reason_code="RC-SP-REQUEST", comment=comment).status_code == 200
     assert state() == "IN_SCOPING" and _rev(site, 1)["STATUS"] == "SP_CHANGES_REQUESTED" and _rev(site, 1)["LOCKED"]
 
     _revision(site, 2, "GENERATED", "DRAFT", False)
@@ -221,11 +220,13 @@ def test_a_provider_requests_changes_in_the_handshake_and_after_final_approval(c
     assert ask(reason_code="RC-SP-REQUEST", comment="x").status_code == 409                   # it has agreed and sent to RF
     assert step(rf, "APPROVE_RF").status_code == 200
     assert step(admin, "APPROVE_FBA").status_code == 200 and _rev(site, 2)["STATUS"] == "FBA"
-    assert ask(reason_code="RC-SP-REQUEST", comment=words[1]).status_code == 200              # after approval
-    assert state() == "REWORK" and _rev(site, 2)["STATUS"] == "FBA" and _rev(site, 2)["LOCKED"]     # the final revision is never touched
+    actions = client.get(f"/workflow/SITE_SCOPING/{site}/actions", headers=sp).json()
+    assert actions == {"state": "FBA_APPROVED", "actions": []}
+    assert ask(reason_code="RC-SP-REQUEST", comment="Ground-level cabinet moved to the east pad").status_code == 409
+    assert state() == "FBA_APPROVED" and _rev(site, 2)["STATUS"] == "FBA" and _rev(site, 2)["LOCKED"]
 
-    mine = client.get(f"/sites/{site}/provider", headers=sp).json()["requests"]               # newest first, in its own words, with the reason as text
-    assert [r["comment"] for r in mine] == words[::-1] and {r["reason"] for r in mine} == {"Change requested by the service provider"}
+    mine = client.get(f"/sites/{site}/provider", headers=sp).json()["requests"]
+    assert [r["comment"] for r in mine] == [comment] and {r["reason"] for r in mine} == {"Change requested by the service provider"}
     assert any("asked for changes" in n["MESSAGE"] for n in client.get("/workflow/inbox", headers=admin).json() if n["SITE_ID"] == site)   # the scoping team is told
 
 
