@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, font, radius, space, tint } from '../theme';
 import { Button, Icon, Muted, Row, s } from '../ui';
+import { TimelineSection } from './TimelineSection';
 
 const CRANE_ROLES = new Set(['Crane operator', 'Signal persons', 'Spotter']);
 export const nonCraneRoles = new Set(['Site Supervisor', 'Tower Technicians/Riggers', 'Ground Technicians']);
@@ -12,26 +13,38 @@ export const compareCrewRoles = (first: string, second: string) =>
 export const defaultCraneRentalRateCents = 320_000;
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 export const formatCost = (cents: number) => usd.format(cents / 100);
+export const standardCrewPayTerms = { workday_hours: 8, overtime_premium_percent: 50 };
+
+export type WorkPhase = {
+  activity: string;
+  start_time: string;
+  end_time: string;
+  crew_indices: number[];
+};
 
 export type WorkDay = {
   activity: string;
   crane: boolean;
   role_counts: Record<string, number>;
   staffing?: Record<string, number>;
+  phases?: WorkPhase[];
 };
 
 type WorkPlanCosts = {
-  roles: { role: string; rate_cents: number; person_days: number; cost_cents: number }[];
+  roles: { role: string; rate_cents: number; person_days: number; cost_cents: number; overtime_cents?: number }[];
   crew_cents: number;
   crane_days: number;
   crane_cents: number;
   total_cents: number;
 };
 
+type StaffingByRole = Record<string, [headcount: number, workdays: number][]>;
+
 export type WorkPlan = {
   days: WorkDay[];
   role_rates_cents: Record<string, number>;
   crane_rate_cents: number | null;
+  planned_workday_hours?: number;
   costs?: WorkPlanCosts | null;
 };
 
@@ -41,6 +54,7 @@ export type WorkPlanDraft = {
   craneRate: string;
   craneWorkdays: string | null;
   fallbackWorkdays: string;
+  plannedWorkdayHours: string;
 };
 
 const blankDay = (activity: string): WorkDay => ({ activity, crane: false, role_counts: {} });
@@ -53,6 +67,7 @@ export function createWorkPlanDraft(plan: WorkPlan | null | undefined, activitie
     craneRate: plan?.crane_rate_cents == null ? '' : (plan.crane_rate_cents / 100).toFixed(2),
     craneWorkdays: savedDays?.flatMap((day, index) => day.crane ? [index + 1] : []).join(', ') ?? null,
     fallbackWorkdays: '',
+    plannedWorkdayHours: String(plan?.planned_workday_hours ?? standardCrewPayTerms.workday_hours),
   };
 }
 
@@ -70,6 +85,17 @@ function craneWorkdayNumbers(value: string, totalDays: number) {
   return numbers.size === parts.length ? numbers : null;
 }
 
+function groupStaffedDays(days: WorkDay[], role: string, defaultCount = 0) {
+  const workdaysByCount = new Map<number, number>();
+  for (const day of days) {
+    const count = CRANE_ROLES.has(role) && !day.crane ? 0 : day.staffing?.[role] ?? day.role_counts?.[role] ?? defaultCount;
+    if (count > 0) workdaysByCount.set(count, (workdaysByCount.get(count) ?? 0) + 1);
+  }
+  return [...workdaysByCount];
+}
+
+const countPersonDays = (staffing: [number, number][]) => staffing.reduce((total, [people, days]) => total + people * days, 0);
+
 export function prepareWorkPlan(draft: WorkPlanDraft, counts: Record<string, number>, usesCrane: boolean,
   plannedCraneDays: number | readonly number[] = 0) {
   const fallback = /^\d{1,3}$/.test(draft.fallbackWorkdays) && Number(draft.fallbackWorkdays) <= 366
@@ -84,7 +110,8 @@ export function prepareWorkPlan(draft: WorkPlanDraft, counts: Record<string, num
     const role_counts = Object.fromEntries(Object.entries(counts)
       .filter(([role]) => (crane || !CRANE_ROLES.has(role)) && day.role_counts[role] != null)
       .map(([role, count]) => [role, Math.min(count, day.role_counts[role])]));
-    return { activity: day.activity.trim() || 'Construction work', crane, role_counts };
+    return { activity: day.activity.trim() || 'Construction work', crane, role_counts,
+      ...(day.phases?.length ? { phases: day.phases } : {}) };
   });
   const rates: Record<string, number> = {};
   let invalidRate = false;
@@ -97,57 +124,109 @@ export function prepareWorkPlan(draft: WorkPlanDraft, counts: Record<string, num
   }
   const craneRate = usesCrane && draft.craneRate.trim() ? parseRate(draft.craneRate) : null;
   if (usesCrane && draft.craneRate.trim() && craneRate == null) invalidRate = true;
-  const plan: WorkPlan = { days, role_rates_cents: rates, crane_rate_cents: craneRate };
+  const hoursInput = draft.plannedWorkdayHours.trim();
+  const hours = Number(hoursInput);
+  const plannedHours = /^\d{1,2}(?:\.\d{1,2})?$/.test(hoursInput) && hours >= 1 && hours <= 24
+    && Number.isInteger(hours * 4) ? hours : undefined;
+  const plan: WorkPlan = { days, role_rates_cents: rates, crane_rate_cents: craneRate, planned_workday_hours: plannedHours };
   const craneDays = days.filter((day) => day.crane).length;
   const invalidCraneWorkdays = usesCrane && !!draft.craneWorkdays?.trim() && !craneWorkdays;
   const complete = !invalidRate && days.length > 0 && Object.keys(counts).length > 0
     && Object.keys(counts).length === Object.keys(rates).length
     && (!usesCrane || (craneDays > 0 && craneRate != null));
-  if (!complete) return { plan, invalidCraneWorkdays, costs: null };
+  if (!complete || plannedHours == null) return { plan, invalidCraneWorkdays, costs: null };
 
+  const { workday_hours: regularHours, overtime_premium_percent: premium } = standardCrewPayTerms;
+  const overtimeHours = Math.max(0, plannedHours - regularHours);
+  const staffingByRole: StaffingByRole = {};
   const roles = Object.entries(counts).map(([role, count]) => {
-    const personDays = days.reduce((total, day) => (
-      total + (CRANE_ROLES.has(role) && !day.crane ? 0 : day.role_counts[role] ?? count)
-    ), 0);
-    return { role, person_days: personDays, rate_cents: rates[role], cost_cents: personDays * rates[role] };
+    const staffing = groupStaffedDays(days, role, count);
+    staffingByRole[role] = staffing;
+    const personDays = countPersonDays(staffing);
+    const rate = rates[role];
+    const overtimePerDay = Math.round(rate * overtimeHours * (1 + premium / 100) / regularHours);
+    const overtimeCents = personDays * overtimePerDay;
+    return { role, person_days: personDays, rate_cents: rate, overtime_cents: overtimeCents,
+      cost_cents: personDays * rate + overtimeCents };
   });
   const crewCents = roles.reduce((total, role) => total + role.cost_cents, 0);
   const craneCents = craneDays * (craneRate ?? 0);
   const costs: WorkPlanCosts = {
     roles, crew_cents: crewCents, crane_days: craneDays, crane_cents: craneCents, total_cents: crewCents + craneCents,
   };
-  return { plan, invalidCraneWorkdays, costs };
+  return { plan, invalidCraneWorkdays, costs, staffingByRole };
 }
 
-export function CostBreakdown({ costs, craneRate, showTotal = true, finalized = false }: {
-  costs: WorkPlanCosts; craneRate: number | null; showTotal?: boolean; finalized?: boolean;
+function CostSummary({ costs, craneRate, craneDays = costs?.crane_days ?? 0, totalLabel = 'Estimated total' }: {
+  costs: WorkPlanCosts | null; craneRate: number | null; craneDays?: number; totalLabel?: string;
+}) {
+  return <>
+    <Row style={styles.estimateTotal}>
+      <Text style={styles.title}>{totalLabel}</Text>
+      {costs ? <Text accessibilityLiveRegion="polite" style={styles.estimateAmount}>{formatCost(costs.total_cents)}</Text>
+        : <Muted>Pending</Muted>}
+    </Row>
+    {costs ? <Row style={styles.estimateRow}>
+      <Text style={[styles.title, styles.costDescription]}>Total crew cost</Text>
+      <Text accessibilityLiveRegion="polite" style={styles.costAmount}>{formatCost(costs.crew_cents)}</Text>
+    </Row> : null}
+    {craneDays > 0 && craneRate != null ? <Row style={styles.estimateRow}>
+      <View style={styles.costLabel}>
+        <Text style={styles.title}>Crane rental</Text>
+        <Muted style={styles.estimateDetail}>{`${craneDays} ${craneDays === 1 ? 'day' : 'days'} × ${formatCost(craneRate)}`}</Muted>
+      </View>
+      <Text accessibilityLiveRegion="polite" style={styles.costAmount}>{formatCost(costs?.crane_cents ?? craneDays * craneRate)}</Text>
+    </Row> : null}
+  </>;
+}
+
+export function CostBreakdown({ costs, craneRate, finalized = false, totalLabel, days, roleCounts, staffingByRole }: {
+  costs: WorkPlanCosts; craneRate: number | null; finalized?: boolean; totalLabel?: string; days?: WorkDay[];
+  roleCounts?: Record<string, number>; staffingByRole?: StaffingByRole;
+}) {
+  return <View style={styles.costBreakdown}>
+    <CostSummary costs={costs} craneRate={craneRate} totalLabel={totalLabel ?? (finalized ? 'Total cost' : undefined)} />
+    <CostTable costs={costs} days={days} roleCounts={roleCounts} staffingByRole={staffingByRole} />
+  </View>;
+}
+
+function CostTable({ costs, days = [], roleCounts, staffingByRole }: {
+  costs: WorkPlanCosts; days?: WorkDay[]; roleCounts?: Record<string, number>; staffingByRole?: StaffingByRole;
 }) {
   const roles = [...costs.roles].sort((first, second) => compareCrewRoles(first.role, second.role));
   return (
-    <View style={styles.box}>
-      {roles.map((entry) => (
-        <Row key={entry.role} style={styles.costRow}>
-          <View style={styles.costLabel}>
-            <Text style={styles.title}>{entry.role}</Text>
-            <Muted>{`${entry.person_days} person-day${entry.person_days === 1 ? '' : 's'} × ${formatCost(entry.rate_cents)}`}</Muted>
-          </View>
-          <Text style={styles.costAmount}>{formatCost(entry.cost_cents)}</Text>
-        </Row>
-      ))}
-      <Row style={styles.costRow}>
-        <Muted style={styles.costDescription}>Total crew cost</Muted>
-        <Text style={styles.costAmount}>{formatCost(costs.crew_cents)}</Text>
+    <View style={styles.estimateTable}>
+      <Row style={styles.estimateTableHeader}>
+        <Text style={styles.estimateTableHeading}>Crew role</Text>
+        <Text style={styles.estimateTableHeading}>Amount</Text>
       </Row>
-      {costs.crane_days > 0 && craneRate != null ? (
-        <Row style={styles.costRow}>
-          <Muted style={styles.costDescription}>{`Crane rental · ${costs.crane_days} day${costs.crane_days === 1 ? '' : 's'} × ${formatCost(craneRate)}`}</Muted>
-          <Text style={styles.costAmount}>{formatCost(costs.crane_cents)}</Text>
-        </Row>
-      ) : null}
-      {showTotal ? <Row style={styles.costTotalRow}>
-        <Text style={[styles.title, styles.costDescription]}>{finalized ? 'Total cost' : 'Total estimated cost'}</Text>
-        <Text style={styles.total}>{formatCost(costs.total_cents)}</Text>
-      </Row> : null}
+      {roles.map((entry) => {
+        const personDays = `${entry.person_days} person-day${entry.person_days === 1 ? '' : 's'}`;
+        const regularCents = entry.person_days * entry.rate_cents;
+        const overtimeCents = entry.overtime_cents ?? entry.cost_cents - regularCents;
+        const showOvertime = entry.person_days > 0 && overtimeCents > 0;
+        const staffing = staffingByRole?.[entry.role] ?? groupStaffedDays(days, entry.role, roleCounts?.[entry.role]);
+        const groups = countPersonDays(staffing) === entry.person_days
+          ? staffing.map(([headcount, workdays]) => `${headcount} × ${workdays}`) : [];
+        const multiplier = groups.length > 1 ? `(${groups.join(' + ')})` : groups[0] ?? personDays;
+        return <View key={entry.role} style={styles.estimateTableRow}>
+          <Text style={styles.title}>{entry.role}</Text>
+          <Row style={styles.estimateCostLine}>
+            <Muted style={styles.estimateFormula}>{`Regular pay - ${multiplier} × ${formatCost(entry.rate_cents)}`}</Muted>
+            <Text style={styles.costAmount}>{formatCost(regularCents)}</Text>
+          </Row>
+          {showOvertime ? <>
+            <Row style={styles.estimateCostLine}>
+              <Muted style={styles.estimateFormula}>{`Overtime - ${multiplier} × ${formatCost(overtimeCents / entry.person_days)}`}</Muted>
+              <Text style={styles.costAmount}>{formatCost(overtimeCents)}</Text>
+            </Row>
+            <Row style={styles.estimateRoleTotal}>
+              <Text style={[styles.title, styles.costDescription]}>Role total</Text>
+              <Text style={styles.costAmount}>{formatCost(entry.cost_cents)}</Text>
+            </Row>
+          </> : null}
+        </View>;
+      })}
     </View>
   );
 }
@@ -231,6 +310,15 @@ export function WorkPlanEstimate({ draft, usesCrane, busy, quote, onChange, onCr
             value={draft.fallbackWorkdays} maxLength={3} editable={!busy}
             onChangeText={(value) => onChange((previous) => ({ ...previous, fallbackWorkdays: value }))} />
         </View> : null}
+        <View style={styles.field}>
+          <Text style={styles.title}>Planned crew hours per workday</Text>
+          <TextInput style={s.input} keyboardType="decimal-pad" accessibilityLabel="Planned crew hours per workday"
+            value={draft.plannedWorkdayHours} maxLength={5} editable={!busy}
+            onChangeText={(value) => onChange((previous) => ({ ...previous, plannedWorkdayHours: value.replace(',', '.') }))} />
+          {plan.planned_workday_hours == null ? <Text style={styles.workdayError}>
+            Enter 1 to 24 hours in 15-minute increments.
+          </Text> : null}
+        </View>
         {usesCrane && onCraneRateChange ? <View style={styles.field}>
           <Text style={styles.title}>Crane rental rate</Text>
           <UsdDailyRateInput value={draft.craneRate} label="Crane rental rate in USD per day"
@@ -243,21 +331,13 @@ export function WorkPlanEstimate({ draft, usesCrane, busy, quote, onChange, onCr
           {invalidCraneWorkdays ? <Text style={styles.workdayError}>Set the crane workday count for the updated schedule.</Text> : null}
         </View> : null}
       </View>
-      {showFullBreakdown && costs ? <CostBreakdown costs={costs} craneRate={craneRate} /> : <View style={styles.estimateSummary}>
-        {usesCrane && selectedCount > 0 && craneRate != null ? <Row style={styles.estimateRow}>
-          <Muted>{`Crane rental · ${selectedCount} ${selectedCount === 1 ? 'day' : 'days'} × ${formatCost(craneRate)}`}</Muted>
-          <Text accessibilityLiveRegion="polite" style={styles.title}>{formatCost(selectedCount * craneRate)}</Text>
-        </Row> : null}
-        <Row style={styles.estimateRow}>
-          <Text style={styles.title}>Estimated total</Text>
-          {costs ? <Text accessibilityLiveRegion="polite" style={styles.estimateAmount}>{formatCost(costs.total_cents)}</Text>
-            : <Muted>Pending</Muted>}
-        </Row>
+      {showFullBreakdown && costs ? <CostBreakdown costs={costs} craneRate={craneRate} staffingByRole={quote.staffingByRole} /> : <View style={styles.estimateSummary}>
+        <CostSummary costs={costs} craneRate={craneRate} craneDays={usesCrane ? selectedCount : 0} />
         {costs ? <Button small kind="ghost" style={styles.breakdownButton}
           iconRight={showBreakdown ? 'chevron-up' : 'chevron-down'} title={showBreakdown ? 'Hide breakdown' : 'View breakdown'}
           onPress={() => setShowBreakdown((current) => !current)} />
-          : !invalidCraneWorkdays ? <Muted style={styles.pending}>{pendingMessage}</Muted> : null}
-        {costs && showBreakdown ? <CostBreakdown costs={costs} craneRate={plan.crane_rate_cents} showTotal={false} /> : null}
+          : !invalidCraneWorkdays && plan.planned_workday_hours != null ? <Muted style={styles.pending}>{pendingMessage}</Muted> : null}
+        {costs && showBreakdown ? <CostTable costs={costs} staffingByRole={quote.staffingByRole} /> : null}
       </View>}
     </View>
   );
@@ -266,22 +346,15 @@ export function WorkPlanEstimate({ draft, usesCrane, busy, quote, onChange, onCr
 export function WorkPlanCostSummary({ plan, finalized }: { plan: WorkPlan; finalized: boolean }) {
   if (!plan.costs) return null;
   return (
-    <View style={styles.section}>
-      <Text accessibilityRole="header" style={styles.title}>Budget breakdown</Text>
-      <CostBreakdown costs={plan.costs} craneRate={plan.crane_rate_cents} finalized={finalized} />
-    </View>
+    <TimelineSection title="Budget breakdown">
+      <CostBreakdown costs={plan.costs} craneRate={plan.crane_rate_cents} days={plan.days} finalized={finalized} />
+    </TimelineSection>
   );
 }
 
 const styles = StyleSheet.create({
-  section: { gap: space(2), paddingTop: space(3), borderTopWidth: 1, borderColor: colors.border },
   title: { color: colors.text, fontSize: 14, fontWeight: '600' },
-  total: { color: colors.accent, fontSize: 16, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  box: { gap: space(2), padding: space(3), borderRadius: radius.md, borderWidth: 1, borderColor: colors.border,
-    backgroundColor: colors.surface },
-  costRow: { flexWrap: 'nowrap', gap: space(3) },
-  costTotalRow: { flexWrap: 'nowrap', gap: space(3), borderTopWidth: 1,
-    borderTopColor: colors.border, paddingTop: space(2), marginTop: space(1) },
+  costBreakdown: { gap: space(2.5) },
   costLabel: { flex: 1, minWidth: 0, gap: space(0.5) },
   costDescription: { flex: 1, minWidth: 0 },
   costAmount: { color: colors.text, fontSize: 14, fontWeight: '600', textAlign: 'right', fontVariant: ['tabular-nums'] },
@@ -291,6 +364,20 @@ const styles = StyleSheet.create({
   fullEstimateControls: { gap: space(3) },
   estimateTitle: { fontFamily: font.heading, color: colors.text, fontSize: 17, fontWeight: '700' },
   estimateRow: { flexWrap: 'wrap', justifyContent: 'space-between', gap: space(2) },
+  estimateTotal: { flexWrap: 'wrap', justifyContent: 'space-between', gap: space(2), padding: space(3),
+    backgroundColor: tint.info.bg, borderColor: tint.info.line, borderWidth: 1, borderRadius: radius.md },
+  estimateTable: { borderRadius: radius.md, borderWidth: 1, borderColor: colors.border,
+    backgroundColor: colors.surface, overflow: 'hidden' },
+  estimateTableHeader: { justifyContent: 'space-between', backgroundColor: colors.surfaceAlt,
+    paddingHorizontal: space(3), paddingVertical: space(2) },
+  estimateTableHeading: { color: colors.muted, fontSize: 12, fontWeight: '700' },
+  estimateTableRow: { gap: space(1.5), paddingHorizontal: space(3),
+    paddingVertical: space(2.5), borderTopWidth: 1, borderColor: colors.border },
+  estimateCostLine: { flexWrap: 'nowrap', gap: space(2) },
+  estimateFormula: { flex: 1, minWidth: 0, fontSize: 12, fontVariant: ['tabular-nums'] },
+  estimateRoleTotal: { flexWrap: 'nowrap', gap: space(2), paddingTop: space(1.5),
+    borderTopWidth: 1, borderColor: colors.border },
+  estimateDetail: { fontSize: 12, fontVariant: ['tabular-nums'] },
   field: { gap: space(2) },
   currencyField: { ...s.input, paddingVertical: 0, paddingHorizontal: space(3), gap: space(2), flexWrap: 'nowrap' },
   currencyInput: { flex: 1, minWidth: 0, color: colors.text, fontFamily: font.family, fontSize: 15,
@@ -304,7 +391,7 @@ const styles = StyleSheet.create({
   dayArrowDivider: { borderTopWidth: 1, borderTopColor: colors.border },
   dayArrowPressed: { backgroundColor: colors.surfaceAlt },
   workdayError: { color: tint.warn.fg, fontSize: 13 },
-  estimateSummary: { padding: space(4), gap: space(1), borderTopWidth: 1, borderTopColor: colors.border,
+  estimateSummary: { padding: space(4), gap: space(2.5), borderTopWidth: 1, borderTopColor: colors.border,
     borderBottomLeftRadius: radius.lg, borderBottomRightRadius: radius.lg, backgroundColor: colors.surfaceAlt },
   estimateAmount: { fontFamily: font.heading, color: colors.accent, fontSize: 23, fontWeight: '800', fontVariant: ['tabular-nums'] },
   pending: { fontSize: 12 },

@@ -284,6 +284,27 @@ CREATE TABLE IF NOT EXISTS REF.WORKFLOW_TRANSITION (
 ) COMMENT = 'Reference data from workflow_transitions.csv (versioned, effective-dated)';
 
 -- ---------------------------------------------------------------- CORE
+CREATE TABLE IF NOT EXISTS CORE.CREW_DIRECTORY_MEMBER (
+    PROVIDER                 VARCHAR NOT NULL,
+    CREW_ID                  VARCHAR NOT NULL,
+    NAME                     VARCHAR NOT NULL,
+    ROLES                    VARIANT NOT NULL,
+    ACTIVE                   BOOLEAN NOT NULL,
+    CONSTRAINT PK_CREW_DIRECTORY_MEMBER PRIMARY KEY (PROVIDER, CREW_ID)
+) COMMENT = 'Provider-owned crew records';
+
+CREATE TABLE IF NOT EXISTS CORE.CREW_DIRECTORY_CERTIFICATE (
+    CERTIFICATE_ID           VARCHAR NOT NULL,
+    PROVIDER                 VARCHAR NOT NULL,
+    CREW_ID                  VARCHAR NOT NULL,
+    NAME                     VARCHAR NOT NULL,
+    FILENAME                 VARCHAR NOT NULL,
+    EXPIRES_ON               DATE,
+    NON_EXPIRING             BOOLEAN NOT NULL,
+    CREATED_AT               TIMESTAMP_TZ NOT NULL,
+    CONSTRAINT PK_CREW_DIRECTORY_CERTIFICATE PRIMARY KEY (CERTIFICATE_ID)
+) COMMENT = 'Immutable crew directory certificate uploads';
+
 CREATE TABLE IF NOT EXISTS CORE.SITE (
     SITE_ID                  VARCHAR NOT NULL,
     SF_ID                    VARCHAR,

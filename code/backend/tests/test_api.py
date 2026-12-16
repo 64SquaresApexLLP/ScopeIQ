@@ -44,7 +44,7 @@ TEST_PASSWORD = "test-password-1"
 ADMIN_TEST_PASSWORD = "admin-test-password-1"
 SP_COMPANIES = {"sp_prairie": "Prairie Tower Services (synthetic)", "sp_brazos": "Brazos Wireless Construction (synthetic)",
                 "sp_redline": "Redline Constructors (synthetic)"}      # the companies the sample sites are assigned to; each login is created for one
-PASSWORD_USERS = {"scoper": "SCOPER", "ae": "AE_ENGINEER", "sp_": "CX_SP"}      # demo user id prefix -> role that signs in with a password
+PASSWORD_USERS = {"scoper": "SCOPER", "ae": "AE_ENGINEER", "sp_": "CX_SP", "rf_": "RF_ENGINEER"}
 
 
 def login(client, user_id):

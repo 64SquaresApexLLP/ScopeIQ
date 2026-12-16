@@ -4,15 +4,15 @@ from fastapi import APIRouter, Depends
 from api.deps import check_site_scope, current_user, my_notifications, repo, scoping_only, workflow
 from api.schemas import TransitionIn
 from scopeiq.common.context import current
-from scopeiq.common.errors import ValidationError
+from scopeiq.common.errors import ValidationError, WorkflowError
 from scopeiq.db.repository import now_iso
 from scopeiq.services import bom_revisions
 from scopeiq.workflow.engine import ENTITY_TABLES
 
 router = APIRouter(prefix="/workflow", tags=["workflow"])
 
-# Site actions after which the BOM revision moves with the site. The revision is locked while the provider reviews it, so what the provider agrees to
-# is what is approved; a change request or a rework ends in the next revision (the pipeline creates it on the next run).
+# The BOM revision follows these site actions. It is read-only during review and the Admin locks the approved revision.
+# A change request or rework ends in the next revision (the pipeline creates it on the next run).
 HANDSHAKE_ACTIONS = ("SUBMIT_REVIEW", "APPROVE_RF", "RETURN_TO_SCOPER", "SUBMIT_TO_SP", "AGREE", "REQUEST_CHANGES", "APPROVE_FBA")
 # older sites only: a revision made before revisions followed the site is moved straight to the state these lead to
 LEGACY_CATCH_UP = ("AGREE", "APPROVE_FBA")
@@ -65,17 +65,22 @@ def actions(entity: str, entity_id: str, user: dict = Depends(current_user)):
 @router.post("/{entity}/{entity_id}/transition")
 def transition(entity: str, entity_id: str, body: TransitionIn, user: dict = Depends(current_user)):
     e = _entity(entity)
-    table, id_col, _ = ENTITY_TABLES[e]
+    table, id_col, st_col = ENTITY_TABLES[e]
     row = repo().get(table, **{id_col: entity_id})
     site_id = entity_id if e == "SITE_SCOPING" else (row.get("SITE_ID") if row else None)
     if site_id:
         check_site_scope(user, site_id)
+    wf = workflow()
+    if e == "SITE_SCOPING" and body.action.upper() == "REQUEST_CHANGES":
+        state = row.get(st_col) or wf.initial_state(e)
+        if not any(item["action"] == "REQUEST_CHANGES" for item in wf.actions(e, state)):
+            raise WorkflowError("BOM change requests are unavailable at this stage.")
 
     # the handshake and the final approval work on a BOM revision: it has to exist, and what goes to the provider is a fresh one
     if e == "SITE_SCOPING" and body.action.upper() in (*HANDSHAKE_ACTIONS, "SUBMIT_REVIEW"):
         r = repo()
         rev = bom_revisions.ensure(r, site_id, user["sub"])
-        if body.action.upper() in ("SUBMIT_TO_SP", "AGREE", "APPROVE_FBA") and not rev:
+        if body.action.upper() in ("SUBMIT_TO_SP", "AGREE", "APPROVE_RF", "APPROVE_FBA") and not rev:
             raise ValidationError(
                 f"Cannot execute '{body.action}': No Bill of Materials (BOM) has been generated for site {site_id}. Please upload documents and run the pipeline first.",
                 details={"site_id": site_id, "action": body.action})
@@ -88,7 +93,7 @@ def transition(entity: str, entity_id: str, body: TransitionIn, user: dict = Dep
             raise ValidationError(f"{rev['REV_LABEL']} has already been sent. Start the next revision (or run the pipeline again) before sending the BOM again.",
                                   details={"site_id": site_id, "revision": rev["REV_LABEL"], "status": rev["STATUS"]})
 
-    result = workflow().transition(e, entity_id, body.action, reason_code=body.reason_code, comment=body.comment)
+    result = wf.transition(e, entity_id, body.action, reason_code=body.reason_code, comment=body.comment)
 
     # the BOM revision follows the site through the handshake and FBA
     if e == "SITE_SCOPING" and site_id and body.action.upper() in HANDSHAKE_ACTIONS:

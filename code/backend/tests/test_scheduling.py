@@ -10,6 +10,7 @@ from api.main import create_app
 from api.routers import scheduling
 from scopeiq.common import audit
 from scopeiq.db.repository import SqliteRepository, set_repository
+from scopeiq.services import crew_directory
 
 
 SITE_ID = "TXZZ0501"
@@ -66,7 +67,7 @@ def handoff(client):
     return schedule(client, "PROJECT_MANAGER")["crew_handoff"]
 
 
-def send_offer(client, *, rates=None, counts=None, method="CLIMB", crane_rate=None, days=None):
+def send_offer(client, *, rates=None, counts=None, method="CLIMB", crane_rate=None, days=None, note=""):
     if not handoff(client).get("scope"):
         response = client.post(f"{SITE_PATH}/ready", headers=auth("SCOPER"),
                                json={"estimated_work_days": 1, "note": "Scope for the field crew."})
@@ -74,7 +75,7 @@ def send_offer(client, *, rates=None, counts=None, method="CLIMB", crane_rate=No
     response = client.post(f"{SITE_PATH}/rate-offer", headers=auth("PROJECT_MANAGER"),
                            json={"revision": handoff(client)["revision"], "access_method": method,
                                  "role_counts": counts or COUNTS, "role_rates_cents": rates or CLIMB_WORK_PLAN["role_rates_cents"],
-                                 "crane_rate_cents": crane_rate,
+                                 "crane_rate_cents": crane_rate, "note": note,
                                  "work_days": days or [{"activity": "Complete installation", "crane": method == "CRANE"}]})
     assert response.status_code == 200, response.text
     return handoff(client)["revision"]
@@ -83,6 +84,67 @@ def send_offer(client, *, rates=None, counts=None, method="CLIMB", crane_rate=No
 def send_availability(client, *, dates=DATES):
     return client.post(f"{SITE_PATH}/plan", headers=auth("CX_SP", PROVIDER),
                        json={**dates, "revision": handoff(client)["revision"], "mos_ready": True, "finalized": True})
+
+
+def test_crew_directory_scopes_members_and_reuses_submitted_certificate(schedule_client, monkeypatch, tmp_path):
+    client, _ = schedule_client
+    monkeypatch.setattr(crew_directory, "certificate_path", lambda certificate_id: tmp_path / certificate_id)
+    cxsp, other, pm = auth("CX_SP", PROVIDER), auth("CX_SP", "Other Provider"), auth("PROJECT_MANAGER")
+    directory_path = "/crew-directory"
+    member_data = {"name": "Alex Rivera", "roles": ["Site Supervisor"]}
+    created = client.post(directory_path, headers=cxsp, json=member_data)
+    assert created.status_code == 201, created.text
+    member_id = created.json()["id"]
+    assert client.get(directory_path, headers=other).json()["members"] == []
+    assert client.get(directory_path, headers=pm).status_code == 403
+    member_path = f"{directory_path}/members/{member_id}"
+    assert client.patch(member_path, headers=other, json=member_data).status_code == 404
+    uploaded = client.post(f"{member_path}/certificates", headers=cxsp, data={"name": "Safety training", "expires_on": "2028-01-01"},
+                           files={"file": ("training.pdf", b"training evidence", "application/pdf")})
+    assert uploaded.status_code == 201, uploaded.text
+    certificate = uploaded.json()
+    assert client.get(certificate["url"], headers=other).status_code == 404
+    assert client.get(certificate["url"], headers=cxsp).content == b"training evidence"
+    non_expiring = client.post(f"{member_path}/certificates", headers=cxsp, data={"name": "Site induction", "non_expiring": "true"},
+                               files={"file": ("induction.pdf", b"induction evidence", "application/pdf")})
+    assert non_expiring.status_code == 201, non_expiring.text
+    revision = send_offer(client)
+    selection = {**ROSTER[0], "name": "Stale client name", "directory_member_id": member_id}
+    submit_path = f"{SITE_PATH}/submit-crew"
+    wrong_role = {"revision": revision, "members": [ROSTER[0], {**selection, "role": ROSTER[1]["role"]}]}
+    assert client.post(submit_path, headers=cxsp, json=wrong_role).status_code == 400
+    assert client.patch(member_path, headers=cxsp, json={**member_data, "active": False}).status_code == 200
+    body = {"revision": revision, "members": [selection, ROSTER[1]]}
+    assert client.post(submit_path, headers=cxsp, json=body).status_code == 400
+    assert client.patch(member_path, headers=cxsp, json=member_data).status_code == 200
+    response = client.post(submit_path, headers=cxsp, json=body)
+    assert response.status_code == 200, response.text
+    saved_member = handoff(client)["roster"]["members"][0]
+    assert saved_member["name"] == "Alex Rivera"
+    attachments = {document["name"]: document for document in saved_member["documents"]}
+    assert set(attachments) == {"Safety training", "Site induction"}
+    attachment = attachments["Safety training"]
+    assert attachment["expires_on"] == "2028-01-01"
+    assert client.get(attachment["url"], headers=pm).content == b"training evidence"
+    assert attachments["Site induction"]["non_expiring"] is True
+    assert attachments["Site induction"]["expires_on"] is None
+    assert client.get(attachments["Site induction"]["url"], headers=pm).content == b"induction evidence"
+    assert client.patch(member_path, headers=cxsp, json={**member_data, "name": "Alex R.", "active": False}).status_code == 200
+    assert handoff(client)["roster"]["members"][0]["name"] == "Alex Rivera"
+    assert client.get(attachment["url"], headers=pm).content == b"training evidence"
+
+    source = f"{directory_path}/source-sites/{SITE_ID}"
+    assert client.get(source, headers=other).status_code == 403
+    assert {doc["id"] for doc in client.get(source, headers=cxsp).json()[0]["documents"]} == {
+        doc["document_id"] for doc in attachments.values()
+    }
+    new_member = client.post(directory_path, headers=cxsp, json={**member_data, "name": "Jamie Malik"}).json()
+    import_path = f"{directory_path}/members/{new_member['id']}/import-certificate"
+    import_data = {"site_id": SITE_ID, "document_id": attachment["document_id"], "expires_on": "2028-01-01"}
+    imported = client.post(import_path, headers=cxsp, json=import_data)
+    assert imported.status_code == 201, imported.text
+    assert client.post(import_path, headers=cxsp, json=import_data).json() == imported.json()
+    assert client.get(imported.json()["url"], headers=cxsp).content == b"training evidence"
 
 
 def submit_roster(client, *, members=ROSTER):
@@ -217,6 +279,82 @@ def test_priced_work_plan_charges_crane_only_on_scheduled_days(schedule_client):
     assert client.post(f"{SITE_PATH}/plan", headers=cxsp, json={**DATES, "revision": roster_version}).status_code == 409
 
 
+def test_planned_workday_hours_price_overtime_in_offer_and_final_budget(schedule_client):
+    client, _ = schedule_client
+    pm = auth("PROJECT_MANAGER")
+    role = "Site Supervisor"
+    counts = {role: 1}
+    rates = {role: 32000}
+    days = [{"activity": "Install equipment"}]
+    revision = send_offer(client, counts=counts, rates=rates, days=days)
+    assert handoff(client)["offer"]["work_plan"]["costs"]["crew_cents"] == 32000
+
+    offer = {"revision": revision, "role_counts": counts, "role_rates_cents": rates, "work_days": days}
+    path = f"{SITE_PATH}/rate-offer"
+    assert client.post(path, headers=pm, json={**offer, "planned_workday_hours": 10.1}).status_code == 400
+    response = client.post(path, headers=pm, json={**offer, "planned_workday_hours": 10})
+    assert response.status_code == 200, response.text
+    estimate = schedule(client, "CX_SP")["crew_handoff"]["offer"]["work_plan"]
+    assert estimate["planned_workday_hours"] == 10
+    assert estimate["costs"]["roles"][0]["overtime_cents"] == 12000
+    assert estimate["costs"]["crew_cents"] == 44000
+
+    submit_roster(client, members=[ROSTER[0]])
+    # Clients that omit the hours retain the duration from the accepted offer.
+    final = finalize_scheduling(client, work_plan={"days": days, "role_rates_cents": rates}, dates=None)
+    assert final["planned_workday_hours"] == 10
+    assert final["costs"] == estimate["costs"]
+    assert schedule(client, "CX_SP")["crew"]["work_plan"] == final
+
+
+def test_timeline_peak_counts_distinct_members_in_overlapping_phases(schedule_client):
+    client, _ = schedule_client
+    counts = {**COUNTS, "Ground Technicians": 4}
+    send_offer(client, counts=counts)
+    roster_version = submit_roster(client, members=[
+        *ROSTER,
+        {"name": "Taylor Kim", "role": "Ground Technicians"},
+        {"name": "Jordan Lee", "role": "Ground Technicians"},
+        {"name": "Casey Wood", "role": "Ground Technicians"},
+    ])
+    phases = [
+        {"activity": "Stage materials", "start_time": "08:00", "end_time": "10:00", "crew_indices": [0, 1]},
+        {"activity": "Install equipment", "start_time": "09:00", "end_time": "11:00", "crew_indices": [0, 2]},
+        {"activity": "Inspect work", "start_time": "11:00", "end_time": "12:00", "crew_indices": [3, 4]},
+    ]
+    days = [
+        {"activity": "Installation", "phases": phases},
+        {"activity": "Closeout", "role_counts": {"Ground Technicians": 1}},
+    ]
+    plan = {**CLIMB_WORK_PLAN, "days": days}
+    payload = {"roster_version": roster_version, "work_plan": plan, "finalized": True}
+    route = f"{SITE_PATH}/crew-plan"
+    pm = auth("PROJECT_MANAGER")
+    assert schedule(client)["crew"]["peak_headcount"] == 5
+
+    for changes in ({"end_time": "08:00"}, {"crew_indices": [5]}):
+        invalid_phases = [{**phases[0], **changes}, *phases[1:]]
+        invalid_plan = {**plan, "days": [{**days[0], "phases": invalid_phases}, days[1]]}
+        assert client.post(route, headers=pm, json={**payload, "work_plan": invalid_plan}).status_code == 400
+
+    limited_plan = {**plan, "days": [{**days[0], "role_counts": {"Ground Technicians": 3}}, days[1]]}
+    assert client.post(route, headers=pm, json={**payload, "work_plan": limited_plan}).status_code == 400
+
+    daily_plan = {**plan, "days": [days[1]]}
+    draft = client.post(route, headers=pm, json={**payload, "finalized": False, "work_plan": daily_plan})
+    assert draft.status_code == 200, draft.text
+    draft_crew = schedule(client)["crew"]
+    assert draft_crew["peak_headcount"] == 2
+
+    saved = client.post(route, headers=pm, json={**payload, "crew_version": draft_crew["version"]})
+    assert saved.status_code == 200, saved.text
+    crew = schedule(client)["crew"]
+    assert crew["peak_headcount"] == 3
+    assert crew["work_plan"]["days"][0]["phases"] == phases
+    assert crew["work_plan"]["costs"]["crew_cents"] == 80000
+    assert schedule(client, "SCOPER")["crew"]["peak_headcount"] == 3
+
+
 def test_rate_negotiation_requires_fresh_provider_acceptance(schedule_client):
     client, _ = schedule_client
     cxsp, pm, admin = auth("CX_SP", PROVIDER), auth("PROJECT_MANAGER"), auth("ADMIN")
@@ -233,9 +371,20 @@ def test_rate_negotiation_requires_fresh_provider_acceptance(schedule_client):
     pending = handoff(client)
     assert pending["offer"]["role_rates_cents"] == offered_rates
     assert pending["rate_request"]["role_rates_cents"] == changed_rates
+    received = pending["offer_messages"][-1]
+    assert (received["id"], received["role"], received["message"]) == (pending["revision"], "CX_SP", change["reason"])
+    assert schedule(client, "CX_SP")["crew_handoff"]["offer_messages"] == pending["offer_messages"]
+    assert "offer_messages" not in schedule(client, "SCOPER")["crew_handoff"]
     decline = {"revision": pending["revision"], "reason": "Original rate is still available."}
     assert client.post(f"{SITE_PATH}/decline-rate-change", headers=pm, json=decline).status_code == 200
     assert handoff(client)["offer"]["role_rates_cents"] == offered_rates
+    declined = schedule(client, "CX_SP")["crew_handoff"]
+    assert declined["rate_request"] is None
+    reply = declined["offer_messages"][-1]
+    assert (reply["action"], reply["reply_to_id"], reply["message"]) == (
+        "RATE_CHANGE_DECLINED", received["id"], decline["reason"],
+    )
+    assert handoff(client)["offer_messages"] == declined["offer_messages"]
     revised = send_offer(client, rates=changed_rates)
     assert revised != original_revision
     assert client.post(f"{SITE_PATH}/plan", headers=cxsp,
@@ -282,6 +431,41 @@ def test_crane_rental_can_be_proposed_without_changing_crew_rates(schedule_clien
     assert revised["role_rates_cents"] == rates
 
 
+def test_cxsp_can_request_a_crew_change_without_editing_rates(schedule_client):
+    client, _ = schedule_client
+    cxsp = auth("CX_SP", PROVIDER)
+    counts = {**COUNTS, "Crane operator": 1, "Spotter": 1}
+    rates = {**CLIMB_WORK_PLAN["role_rates_cents"], "Crane operator": 92000, "Spotter": 52000}
+    revision = send_offer(client, method="CRANE", counts=counts, rates=rates, crane_rate=320000)
+    assert handoff(client)["offer"]["is_revised"] is False
+
+    change = {"revision": revision, "role_rates_cents": rates, "crane_rate_cents": 320000,
+              "crew_change_requested": True, "reason": "Please remove the spotter from the offer."}
+    assert client.post(f"{SITE_PATH}/rate-change", headers=cxsp, json={**change, "reason": " "}).status_code == 400
+    response = client.post(f"{SITE_PATH}/rate-change", headers=cxsp, json=change)
+    assert response.status_code == 200, response.text
+    pending = handoff(client)
+    assert pending["action"] == "RATE_CHANGE_REQUEST"
+    assert pending["rate_request"]["crew_change_requested"] is True
+    assert pending["rate_request"]["reason"] == change["reason"]
+    assert pending["offer"]["role_counts"]["Spotter"] == 1
+    assert pending["offer"]["role_rates_cents"] == rates
+
+    revised_counts = {role: count for role, count in counts.items() if role != "Spotter"}
+    revised_rates = {role: rate for role, rate in rates.items() if role != "Spotter"}
+    note = "The revised offer reflects your requested crew change."
+    revised_id = send_offer(client, method="CRANE", counts=revised_counts, rates=revised_rates, crane_rate=320000, note=note)
+    for role in ("PROJECT_MANAGER", "CX_SP"):
+        revised = schedule(client, role)["crew_handoff"]
+        assert revised["action"] == "RATE_OFFER" and revised["revision"] == revised_id
+        assert revised["rate_request"] is None and revised["offer"]["is_revised"] is True
+        assert revised["offer"]["role_counts"]["Spotter"] == 0
+        assert revised["offer"]["role_rates_cents"] == revised_rates
+        request_message, reply = revised["offer_messages"]
+        assert request_message["message"] == change["reason"]
+        assert (reply["id"], reply["reply_to_id"], reply["message"]) == (revised_id, request_message["id"], note)
+
+
 def test_roster_documents_follow_their_members(schedule_client, monkeypatch, tmp_path):
     client, _ = schedule_client
     monkeypatch.setattr(scheduling, "_crew_roster_document_directory", lambda site_id: tmp_path / site_id)
@@ -304,7 +488,10 @@ def test_roster_documents_follow_their_members(schedule_client, monkeypatch, tmp
 
     response = client.post(path, headers=cxsp, data={"roster": json.dumps(roster)}, files=files)
     assert response.status_code == 200, response.text
-    members = handoff(client)["roster"]["members"]
+    submitted = handoff(client)["roster"]
+    assert submitted["submitted_by"] == "cx_sp"
+    assert datetime.fromisoformat(submitted["submitted_at"]).tzinfo is not None
+    members = submitted["members"]
     assert [doc["name"] for doc in members[0]["documents"]] == ["supervisor.pdf"]
     assert [doc["name"] for doc in members[1]["documents"]] == ["rigging.pdf", "training.pdf"]
     document = members[1]["documents"][0]
@@ -322,6 +509,42 @@ def test_roster_documents_follow_their_members(schedule_client, monkeypatch, tmp
                            json={"qualifications": "Supervisor certificate", "non_expiring": True})
     assert verified.status_code == 200, verified.text
     assert verified.json()["document_ids"] == [members[0]["documents"][0]["document_id"]]
+
+
+def test_certificate_request_skips_crew_with_roster_attachments(schedule_client, monkeypatch, tmp_path):
+    client, repository = schedule_client
+    monkeypatch.setattr(scheduling, "_crew_roster_document_directory", lambda site_id: tmp_path / site_id)
+    pm, cxsp = auth("PROJECT_MANAGER"), auth("CX_SP", PROVIDER)
+    roster = {"revision": send_offer(client), "members": ROSTER, "file_member_indexes": [0]}
+    sent = client.post(f"{SITE_PATH}/submit-crew-with-documents", headers=cxsp, data={"roster": json.dumps(roster)},
+                       files={"files": ("supervisor.pdf", b"supervisor certificate", "application/pdf")})
+    assert sent.status_code == 200, sent.text
+    finalize_scheduling(client, dates=None)
+    crew = schedule(client, "PROJECT_MANAGER")["crew"]
+    supervisor, technician = crew["members"]
+    document = supervisor["documents"][0]
+    assert not technician.get("documents")
+    preview = client.get(document["url"], headers=pm, params={"inline": "true"})
+    assert preview.content == b"supervisor certificate"
+    assert preview.headers["content-disposition"].startswith("inline")
+
+    request = {"keys": ["CREW_QUALIFICATIONS"], "to_role": "CX_SP", "crew_version": crew["version"]}
+    path = f"{SITE_PATH}/request"
+    received = client.post(path, headers=pm, json={**request, "crew_member_ids": [supervisor["id"]]})
+    assert received.status_code == 200 and received.json()["status"] == "already_received"
+    assert schedule(client, "CX_SP")["qualification_request"] is None
+    mixed = client.post(path, headers=pm, json={**request, "crew_member_ids": [supervisor["id"], technician["id"]]})
+    assert mixed.status_code == 200, mixed.text
+    assert mixed.json()["requested_member_ids"] == [technician["id"]]
+    assert schedule(client, "CX_SP")["qualification_request"]["crew_member_ids"] == [technician["id"]]
+    notices = repository.select("WF.NOTIFICATION", {"SITE_ID": SITE_ID, "ROLE_CODE": "CX_SP"})
+    assert len([notice for notice in notices if notice["ENTITY_ID"].startswith("QUALIFICATIONS:")]) == 1
+
+    verified = client.post(f"{SITE_PATH}/crew-qualifications/{supervisor['id']}", headers=pm,
+                           json={"crew_version": crew["version"], "qualifications": "Supervisor certificate",
+                                 "document_ids": [document["document_id"]], "non_expiring": True})
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["document_ids"] == [document["document_id"]]
 
 
 def test_scoper_sends_working_days_before_pm_prices_the_offer(schedule_client):

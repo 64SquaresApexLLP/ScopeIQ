@@ -106,6 +106,7 @@ export function WorkflowActions({ actions, endpoint, entity, onDone, details }: 
 
   const getActionTitle = (act: string) => {
     const u = act.toUpperCase();
+    if (entity === 'SITE_SCOPING' && u === 'AGREE') return 'Send to RF Engineer';
     if (entity === 'RFI' && u === 'SUBMIT') return 'Send';
     if (entity === 'RFI' && u === 'START_REVIEW') return 'Start Review';
     if (entity === 'REDLINE' && u === 'REVIEW_DONE') return 'Review Done';
