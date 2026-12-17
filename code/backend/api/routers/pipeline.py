@@ -18,6 +18,7 @@ from scopeiq.db.repository import now_iso
 from scopeiq.domain import FieldObject
 from scopeiq.extract.drone import identify_object
 from scopeiq.services.pipeline import APPLY_PREFIX, STEP_DEFS, PipelineService
+from scopeiq.workflow.engine import require_review_write_access
 
 router = APIRouter(prefix="/pipeline", tags=["pipeline"])
 STEP_KEYS = [k for k, _ in STEP_DEFS]
@@ -183,7 +184,8 @@ def latest_run(site_id: str, user: dict = Depends(current_user)):
 @router.post("/sites/{site_id}/cancel")
 def cancel_site(site_id: str, user: dict = Depends(require("SCOPER", "REVIEWER", "ADMIN"))):
     """Cancel any active pipeline run for a site and clear running status."""
-    check_site_scope(user, site_id)
+    site = check_site_scope(user, site_id)
+    require_review_write_access(user["role"], site.get("WORKFLOW_STATE"))
     return pipeline().cancel_site_run(site_id)
 
 

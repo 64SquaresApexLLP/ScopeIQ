@@ -37,6 +37,16 @@ HANDSHAKE_ACTORS = {
 }
 
 
+def admin_review_is_read_only(role: str | None, site_state: str | None) -> bool:
+    return role == "ADMIN" and site_state in ("SP_HANDSHAKE", "RF_REVIEW")
+
+
+def require_review_write_access(role: str, site_state: str | None) -> None:
+    if admin_review_is_read_only(role, site_state):
+        raise PermissionDenied("Admin can only view the package during service provider or RF Engineer review.",
+                               details={"state": site_state})
+
+
 def _action_roles(transition: dict) -> tuple[list[str], bool]:
     actor = HANDSHAKE_ACTORS.get((transition["ENTITY_TYPE"], transition["ACTION"]))
     if actor:
@@ -72,6 +82,8 @@ class WorkflowEngine:
         return bool(s and (s["IS_LOCKED"] == "Y" or s.get("STATE") in ("SP_HANDSHAKE", "RF_REVIEW", "SUBMITTED_FBA", "FBA_APPROVED")))
 
     def actions(self, entity: str, state: str, role: str | None = None) -> list[dict]:
+        if entity == "SITE_SCOPING" and admin_review_is_read_only(role, state):
+            return []
         out = []
         for t in self.transitions:
             if t["ENTITY_TYPE"] != entity or t["FROM_STATE"] not in (state, "*"):
@@ -103,11 +115,13 @@ class WorkflowEngine:
         table, id_col, st_col = ENTITY_TABLES[entity]
         row = self.repo.get(table, **{id_col: entity_id})
         state = row.get(st_col) or self.initial_state(entity)
+        ctx = current()
+        if entity == "SITE_SCOPING":
+            require_review_write_access(ctx.role, state)
         act = action.upper()
         if entity == "RFI" and act == "SEND":
             act = "SUBMIT"
         t = self._find(entity, state, act)
-        ctx = current()
         roles, admin_override = _action_roles(t)
         if ctx.role not in roles and not (admin_override and ctx.role == "ADMIN"):
             raise PermissionDenied(f"Role {ctx.role} cannot {action} a {entity} in {state}", details={"allowed_roles": roles})
