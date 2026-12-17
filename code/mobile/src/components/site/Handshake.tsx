@@ -45,6 +45,19 @@ const STEP_COPY: Record<string, { label: string; what: (provider: string, rev: s
   AGREE: { label: 'Agree', icon: 'check', what: (p) => `Records that ${p || 'the service provider'} agrees to the scope of work and the BOM.` },
   REQUEST_CHANGES: { label: 'Ask for changes', kind: 'secondary', icon: 'edit-3', what: () => 'Asks the scoping team to change the package.' },
 };
+
+function stepCopy(action: string, role?: string) {
+  if (action === 'SUBMIT_REVIEW' && role === 'ADMIN') {
+    return {
+      ...STEP_COPY.SUBMIT_REVIEW,
+      label: 'Start review',
+      icon: 'play-circle',
+      what: (_provider: string, rev: string) => `Moves the scope of work and ${rev} of the BOM into Admin review.`,
+    };
+  }
+  return STEP_COPY[action];
+}
+
 const HIDDEN_STEPS = ['INGEST', 'EXTRACT', 'RECONCILE', 'AGREE', 'REQUEST_CHANGES'];   // the pipeline takes the first three; the service provider answers for itself
 const HISTORY_COPY: Record<string, string> = {
   SUBMIT_REVIEW: 'Sent to Admin for review', RETURN_TO_SCOPER: 'Sent back to the scoper', SUBMIT_TO_SP: 'Sent to the service provider', AGREE: 'Service provider sent to RF Engineer',
@@ -112,6 +125,7 @@ export function Handshake({ siteId, onStageChange }: { siteId: string; onStageCh
   const revLabel = shown?.label ?? data.current_bom_rev ?? 'REV 1';
   const providerName = clean(data.cx_sp);
   const steps = (data.workflow_actions ?? []).filter((a) => !HIDDEN_STEPS.includes(a.action) && (a.action !== 'GENERATE' || state === 'REWORK'));
+  const currentStep = steps.find((action) => action.action === step?.action) ?? null;
   const needsProvider = !providerName && steps.some((a) => a.action === 'SUBMIT_TO_SP');
   const mine = !!data.can_start_next_rev || steps.some((a) => !STEP_COPY[a.action]?.kind);       // a step that moves the package on is waiting for this user
   const stageIdx = STAGES.findIndex((g) => g.states.includes(stageState));
@@ -181,7 +195,7 @@ export function Handshake({ siteId, onStageChange }: { siteId: string; onStageCh
               <Button kind="secondary" icon="edit-2" title="Choose service provider" onPress={() => setProvider(true)} />
             ) : null}
             {steps.map((a) => {
-              const c = STEP_COPY[a.action];
+              const c = stepCopy(a.action, user?.role);
               const blocked = a.action === 'SUBMIT_TO_SP' && !providerName;
               return (
                 <Button key={a.action} kind={c?.kind ?? 'primary'} icon={c?.icon} title={c?.label ?? humanize(a.action)} disabled={blocked} onPress={() => setStep(a)} />
@@ -213,7 +227,8 @@ export function Handshake({ siteId, onStageChange }: { siteId: string; onStageCh
       </View>
 
       <FilePreviewModal target={preview} onClose={() => setPreview(null)} />
-      <StepDialog step={step} siteId={siteId} provider={providerName} rev={revLabel} onClose={() => setStep(null)} onDone={() => { setStep(null); done(); }} />
+      <StepDialog step={currentStep} copy={currentStep ? stepCopy(currentStep.action, user?.role) : undefined} siteId={siteId} provider={providerName} rev={revLabel}
+        onClose={() => setStep(null)} onDone={() => { setStep(null); done(); }} />
       <ProviderDialog open={provider} siteId={siteId} current={data.cx_sp} onClose={() => setProvider(false)} onDone={() => { setProvider(false); reload(); }} />
       {edit && shown ? <LineDialog edit={edit} rev={shown} onClose={() => setEdit(null)} onDone={() => { setEdit(null); reload(); }} /> : null}
     </View>
@@ -454,7 +469,9 @@ function HistoryPanel({ events, describe, me }: { events: R[]; describe: (c?: st
         <View key={e.EVENT_ID ?? i} style={{ flexDirection: 'row', gap: space(3), paddingVertical: space(3), borderBottomWidth: i < events.length - 1 ? 1 : 0, borderBottomColor: colors.border }}>
           <View style={{ alignItems: 'center', paddingTop: 4 }}><View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: colors.accent }} /></View>
           <View style={{ flex: 1, gap: 3 }}>
-            <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>{HISTORY_COPY[e.ACTION] ?? humanize(String(e.ACTION))}</Text>
+            <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>
+              {e.ACTION === 'SUBMIT_REVIEW' && e.ACTOR_ROLE === 'ADMIN' ? 'Started Admin review' : HISTORY_COPY[e.ACTION] ?? humanize(String(e.ACTION))}
+            </Text>
             {e.REASON_CODE ? <Text style={{ fontSize: 13, color: colors.accent, fontWeight: '600' }}>{describe(e.REASON_CODE)}</Text> : null}
             {e.COMMENT ? <Text style={{ fontSize: 13, color: colors.text, lineHeight: 19 }}>{`“${e.COMMENT}”`}</Text> : null}
             <Muted>{[e.ACTOR_USER_ID && e.ACTOR_USER_ID === me ? 'You' : e.ACTOR_ROLE ? roleLabel(e.ACTOR_ROLE) : null, when(e.EVENT_TS)].filter(Boolean).join(' · ')}</Muted>
@@ -467,13 +484,15 @@ function HistoryPanel({ events, describe, me }: { events: R[]; describe: (c?: st
 
 // ------------------------------------------------------------------------------------------------ dialogs
 /** A step that moves the package on: says what it does first; asks for a reason and the user's own words only when that step needs them. */
-function StepDialog({ step, siteId, provider, rev, onClose, onDone }: { step: WorkflowAction | null; siteId: string; provider: string; rev: string; onClose: () => void; onDone: () => void }) {
+function StepDialog({ step, copy, siteId, provider, rev, onClose, onDone }: {
+  step: WorkflowAction | null; copy?: ReturnType<typeof stepCopy>; siteId: string; provider: string; rev: string;
+  onClose: () => void; onDone: () => void;
+}) {
   const codes = useReasonCodes(step ? [`SITE_SCOPING:${step.action}`, 'SITE_SCOPING'] : undefined);
   const [reason, setReason] = useState<string | null>(null);
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<ApiError | null>(null);
-  const copy = step ? STEP_COPY[step.action] : undefined;
   const close = () => { setReason(null); setComment(''); setErr(null); onClose(); };
   const go = async () => {
     if (!step) return;

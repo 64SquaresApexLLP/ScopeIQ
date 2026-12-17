@@ -54,7 +54,7 @@ def test_the_bom_goes_to_the_provider_then_to_rf_approval_and_admin_lock(client)
     assert _rev(site, 1)["STATUS"] == "SP_REVIEW" and not _rev(site, 1)["LOCKED"]
     assert client.get(f"/sites/{site}/handshake", headers=admin).json()["bom_editable"] is False
     assert inbox(sp) and not inbox(other)                                                    # its own provider is told, and only that one
-    assert step(admin, "APPROVE_FBA").status_code == 409                                     # not before the provider has answered
+    assert step(admin, "APPROVE_FBA").status_code == 403                                     # Admin is view-only during provider review
     assert step(admin, "AGREE").status_code == 403                                          # only the assigned provider can send it to RF
 
     assert step(other, "REQUEST_CHANGES", reason_code="RC-SP-REQUEST", comment="x").status_code == 403
@@ -67,9 +67,9 @@ def test_the_bom_goes_to_the_provider_then_to_rf_approval_and_admin_lock(client)
     assert step(sp, "AGREE").status_code == 200 and _rev(site, 2)["STATUS"] == "SP_AGREED"   # no reason needed to agree
     assert any("RF Engineer" in n["MESSAGE"] for n in inbox(rf))
     assert step(admin, "APPROVE_RF").status_code == 403
-    assert step(admin, "APPROVE_FBA").status_code == 409
+    assert step(admin, "APPROVE_FBA").status_code == 403
     for path in (f"/bom/revisions/{site}-REV2/transition", f"/workflow/BOM_REVISION/{site}-REV2/transition"):
-        assert client.post(path, json={"action": "APPROVE_FBA"}, headers=admin).status_code == 409
+        assert client.post(path, json={"action": "APPROVE_FBA"}, headers=admin).status_code == 403
         assert client.post(path, json={"action": "APPROVE_FBA"}, headers=rf).status_code == 403
     assert step(rf, "APPROVE_RF").status_code == 200
     assert _rev(site, 2)["STATUS"] == "SP_AGREED" and not _rev(site, 2)["LOCKED"]
@@ -103,10 +103,16 @@ def test_each_role_is_offered_only_its_own_steps_and_the_provider_is_kept_out_of
     assert "SUBMIT_TO_SP" in steps(reviewer) and "SUBMIT_REVIEW" not in steps(reviewer) and offered(sp) == []
     assert go(reviewer, "SUBMIT_TO_SP") == 200
     assert offered(sp) == ["AGREE", "REQUEST_CHANGES"]                                       # the handshake: its two answers
+    assert steps(admin) == offered(admin) == []
+    assert go(admin, "HOLD") == 403 and go(admin, "REQUEST_CHANGES") == 403
+    assert client.post(f"/pipeline/sites/{site}/cancel", headers=admin).status_code == 403
+    assert client.get(f"/workflow/BOM_REVISION/{site}-REV1/actions", headers=admin).json()["actions"] == []
+    assert client.post(f"/bom/revisions/{site}-REV1/transition", json={"action": "REQUEST_CHANGES"}, headers=admin).status_code == 403
     assert go(sp, "AGREE") == 200
-    assert offered(sp) == [] and "APPROVE_RF" in steps(rf)
-    assert not {"APPROVE_RF", "APPROVE_FBA"} & set(steps(admin))
-    assert set(steps(admin)) >= {"RETURN_TO_SCOPER", "HOLD"}
+    assert offered(sp) == [] and {"APPROVE_RF", "RETURN_TO_SCOPER"} <= set(steps(rf))
+    assert steps(admin) == offered(admin) == []
+    assert go(admin, "HOLD") == 403 and go(admin, "RETURN_TO_SCOPER") == 403
+    assert client.post(f"/pipeline/sites/{site}/cancel", headers=admin).status_code == 403
     assert go(rf, "APPROVE_RF") == 200 and "APPROVE_FBA" in steps(admin)
     assert client.post(f"/sites/{site}/assign-sp", json={"cx_sp": "Brazos"}, headers=admin).status_code == 403      # fixed once it is out for the handshake
 

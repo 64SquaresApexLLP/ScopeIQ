@@ -49,8 +49,16 @@ function defaultStage(steps: PipelineStep[]): string {
 }
 
 export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: string; siteName?: string; onFinished?: () => void; onOpenTab?: (t: SiteTab, runId?: string) => void }) {
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const { width, height } = useWindowDimensions();
+  const isAdmin = user?.role === 'ADMIN';
+  const workflow = useApi<{ state: string }>(isAdmin ? `/workflow/SITE_SCOPING/${siteId}/actions` : null, {
+    pollMs: 5000, keepPolling: () => true,
+  });
+  const workflowState = workflow.data?.state;
+  const adminReviewReadOnly = isAdmin && (workflowState === 'SP_HANDSHAKE' || workflowState === 'RF_REVIEW');
+  const hasRunRole = can('SCOPER', 'REVIEWER');
+  const canRun = hasRunRole && (!isAdmin || (!!workflowState && !workflow.error && !adminReviewReadOnly));
   const latest = useApi<PipelineRun | null>(`/pipeline/sites/${siteId}/latest`);
   const history = useApi<PipelineRun[]>(`/pipeline/runs?site_id=${siteId}&limit=10`);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -102,6 +110,7 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: 
   }, [steps]);
 
   const start = async () => {
+    if (!canRun) return;
     setConfirm(null); setErr(null); setSelectedRunId(null); setSelectedStage(null);
     try {
       const res = await api.post<{ run_id: string }>(`/pipeline/sites/${siteId}/start`);
@@ -113,6 +122,7 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: 
     }
   };
   const cancel = async () => {
+    if (!canRun) return;
     setConfirm(null); setErr(null);
     try {
       await api.post(`/pipeline/sites/${siteId}/cancel`);
@@ -122,12 +132,11 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: 
       setErr(e as ApiError);
     }
   };
-  const refresh = () => { void latest.reload(); void history.reload(); void run.reload(); if (wantDetail) void detail.reload(); };
+  const refresh = () => { void latest.reload(); void history.reload(); void run.reload(); if (isAdmin) void workflow.reload(true); if (wantDetail) void detail.reload(); };
 
   if (latest.error) return <ErrorView error={latest.error} onRetry={latest.reload} />;
   if (latest.loading && !id) return <Loading rows={4} />;
 
-  const canRun = can('SCOPER', 'REVIEWER');
   const running = r?.STATUS === 'RUNNING';
   const rs = runState(r, steps);
   const rsv = RUN_STATE[rs];
@@ -177,7 +186,10 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: 
 
       {id ? <SegmentedTabs tabs={viewTabs} value={view} onChange={setView} style={{ marginBottom: space(4) }} /> : null}
 
-      {!canRun && (view === 'overview' || view === 'stages') ? <Banner kind="neutral" icon="lock">Only a Scoper or a Reviewer can run the pipeline. You can review every stage below.</Banner> : null}
+      {adminReviewReadOnly && (view === 'overview' || view === 'stages') ? (
+        <Banner kind="neutral" icon="lock">You can view the pipeline while the package is under review.</Banner>
+      ) : null}
+      {!hasRunRole && (view === 'overview' || view === 'stages') ? <Banner kind="neutral" icon="lock">Only a Scoper or a Reviewer can run the pipeline. You can review every stage below.</Banner> : null}
       {isViewingHistorical ? (
         <Banner kind="info" title={`Viewing an earlier run: ${id}`} action={<Button small kind="secondary" title="Back to latest run" onPress={() => { setSelectedRunId(null); setSelectedStage(null); router.setParams({ runId: undefined }); mutateApi(); }} />}>
           Its stages and results are shown below.
@@ -382,10 +394,10 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: 
         </ScrollView>
       </Dialog>
 
-      <ConfirmDialog open={confirm === 'run'} title="Run the pipeline again?" confirmText="Run pipeline"
+      <ConfirmDialog open={canRun && confirm === 'run'} title="Run the pipeline again?" confirmText="Run pipeline"
         message="Every stage runs again from the site's current documents, in order, and this run's results are rebuilt. A stage runs only if the one before it succeeds."
         onConfirm={start} onCancel={() => setConfirm(null)} />
-      <ConfirmDialog open={confirm === 'cancel'} danger title="Cancel this run?" confirmText="Cancel run"
+      <ConfirmDialog open={canRun && confirm === 'cancel'} danger title="Cancel this run?" confirmText="Cancel run"
         message="The stage in progress stops and the run is marked as cancelled. You can run the pipeline again afterwards."
         onConfirm={cancel} onCancel={() => setConfirm(null)} />
     </View>

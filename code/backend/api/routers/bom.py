@@ -16,11 +16,19 @@ from scopeiq.db.repository import now_iso
 from scopeiq.domain import BomLine
 from scopeiq.outputs.exports import write_bom_xlsx
 from scopeiq.services import bom_revisions
+from scopeiq.workflow.engine import require_review_write_access
 
 router = APIRouter(prefix="/bom", tags=["bom"])
 
 
-def _editable(rev: dict) -> None:
+def _require_revision_review_write_access(rev: dict, role: str) -> None:
+    if role == "ADMIN":
+        site = next(iter(repo().select("CORE.SITE", {"SITE_ID": rev["SITE_ID"]})), {})
+        require_review_write_access(role, site.get("WORKFLOW_STATE"))
+
+
+def _editable(rev: dict, role: str) -> None:
+    _require_revision_review_write_access(rev, role)
     if rev.get("LOCKED") or rev["STATUS"] != "DRAFT":
         raise ImmutableRecordError(f"{rev['REV_LABEL']} is {rev['STATUS']} and cannot be edited - create a new revision",
                                    details={"bom_rev_id": rev["BOM_REV_ID"], "status": rev["STATUS"]})
@@ -249,7 +257,7 @@ def edit_line(line_id: str, body: BomLineEditIn, user: dict = Depends(require(*E
     r = repo()
     table, line = _find_line(r, line_id)
     rev = _revision_of(r, table, line)
-    _editable(rev)
+    _editable(rev, user["role"])
     if body.reason_code not in ref().reason_codes:
         raise ValidationError(f"Unknown reason code {body.reason_code}")
     design = float(line["DESIGN_QTY"] if body.design_qty is None else body.design_qty)
@@ -269,7 +277,7 @@ def edit_line(line_id: str, body: BomLineEditIn, user: dict = Depends(require(*E
 def add_line(rev_id: str, body: BomLineAddIn, user: dict = Depends(require(*EDITORS))):
     r = repo()
     rev = r.get("CORE.BOM_REVISION", BOM_REV_ID=rev_id)
-    _editable(rev)
+    _editable(rev, user["role"])
     if body.catalog_key not in ref().catalog:
         raise NotFound(f"Catalog key {body.catalog_key} not found")
     if body.reason_code not in ref().reason_codes:
@@ -305,7 +313,7 @@ def delete_line(line_id: str, reason_code: str, comment: str | None = None, user
     r = repo()
     table, line = _find_line(r, line_id)
     rev = _revision_of(r, table, line)
-    _editable(rev)
+    _editable(rev, user["role"])
     if reason_code not in ref().reason_codes:
         raise ValidationError(f"Unknown reason code {reason_code}")
     AuditTrail.record(entity_type="BOM_LINE", entity_id=line_id, action="DELETE", before=line, reason_code=reason_code, comment=comment,
@@ -330,6 +338,9 @@ def next_revision(site_id: str, user: dict = Depends(require(*EDITORS))):
 
 @router.post("/revisions/{rev_id}/transition")
 def transition(rev_id: str, body: TransitionIn, user: dict = Depends(current_user)):
+    if user["role"] == "ADMIN":
+        rev = repo().get("CORE.BOM_REVISION", BOM_REV_ID=rev_id)
+        _require_revision_review_write_access(rev, user["role"])
     return workflow().transition("BOM_REVISION", rev_id, body.action, reason_code=body.reason_code, comment=body.comment)
 
 

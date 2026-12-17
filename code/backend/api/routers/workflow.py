@@ -7,7 +7,7 @@ from scopeiq.common.context import current
 from scopeiq.common.errors import ValidationError, WorkflowError
 from scopeiq.db.repository import now_iso
 from scopeiq.services import bom_revisions
-from scopeiq.workflow.engine import ENTITY_TABLES
+from scopeiq.workflow.engine import ENTITY_TABLES, admin_review_is_read_only, require_review_write_access
 
 router = APIRouter(prefix="/workflow", tags=["workflow"])
 
@@ -54,12 +54,13 @@ def actions(entity: str, entity_id: str, user: dict = Depends(current_user)):
     e = _entity(entity)
     table, id_col, st_col = ENTITY_TABLES[e]
     row = repo().get(table, **{id_col: entity_id})
-    if e == "SITE_SCOPING":
-        check_site_scope(user, entity_id)
-    elif row and row.get("SITE_ID"):
-        check_site_scope(user, row["SITE_ID"])
-    state = row.get(st_col) or workflow().initial_state(e)
-    return {"state": state, "actions": workflow().actions(e, state, user["role"])}
+    site_id = entity_id if e == "SITE_SCOPING" else row.get("SITE_ID")
+    site = check_site_scope(user, site_id) if site_id else {}
+    wf = workflow()
+    state = row.get(st_col) or wf.initial_state(e)
+    if e == "BOM_REVISION" and admin_review_is_read_only(user["role"], site.get("WORKFLOW_STATE")):
+        return {"state": state, "actions": []}
+    return {"state": state, "actions": wf.actions(e, state, user["role"])}
 
 
 @router.post("/{entity}/{entity_id}/transition")
@@ -68,8 +69,9 @@ def transition(entity: str, entity_id: str, body: TransitionIn, user: dict = Dep
     table, id_col, st_col = ENTITY_TABLES[e]
     row = repo().get(table, **{id_col: entity_id})
     site_id = entity_id if e == "SITE_SCOPING" else (row.get("SITE_ID") if row else None)
-    if site_id:
-        check_site_scope(user, site_id)
+    site = check_site_scope(user, site_id) if site_id else {}
+    if e in ("SITE_SCOPING", "BOM_REVISION"):
+        require_review_write_access(user["role"], site.get("WORKFLOW_STATE"))
     wf = workflow()
     if e == "SITE_SCOPING" and body.action.upper() == "REQUEST_CHANGES":
         state = row.get(st_col) or wf.initial_state(e)
