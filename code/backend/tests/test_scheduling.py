@@ -147,6 +147,36 @@ def test_crew_directory_scopes_members_and_reuses_submitted_certificate(schedule
     assert client.get(imported.json()["url"], headers=cxsp).content == b"training evidence"
 
 
+def test_crew_directory_edits_existing_certificate_expiry(schedule_client, monkeypatch, tmp_path):
+    client, _ = schedule_client
+    monkeypatch.setattr(crew_directory, "certificate_path", lambda certificate_id: tmp_path / certificate_id)
+    provider = auth("CX_SP", PROVIDER)
+    member = client.post("/crew-directory", headers=provider, json={"name": "Alex Rivera", "roles": ["Site Supervisor"]}).json()
+    upload = client.post(f"/crew-directory/members/{member['id']}/certificates", headers=provider,
+                         data={"name": "Safety training"}, files={"file": ("training.pdf", b"training evidence", "application/pdf")})
+    assert upload.status_code == 201, upload.text
+    certificate = upload.json()
+    assert certificate["expires_on"] is None and certificate["non_expiring"] is False
+    expiry_path = f"{certificate['url']}/expiry"
+    dated = {"expires_on": "2028-01-01", "non_expiring": False}
+    response = client.patch(expiry_path, headers=provider, json=dated)
+    assert response.status_code == 200, response.text
+    assert response.json() == certificate | dated
+    assert client.patch(expiry_path, headers=auth("CX_SP", "Other Provider"), json=dated).status_code == 404
+    assert client.patch(expiry_path, headers=auth("PROJECT_MANAGER"), json=dated).status_code == 403
+    assert client.patch(expiry_path, headers=provider, json={**dated, "non_expiring": True}).status_code == 400
+    assert client.patch(expiry_path, headers=provider, json={**dated, "expires_on": "2028-02-30"}).status_code == 400
+    assert client.get("/crew-directory", headers=provider).json()["members"][0]["certificates"] == [certificate | dated]
+
+    no_expiry = {"expires_on": None, "non_expiring": True}
+    assert client.patch(expiry_path, headers=provider, json=no_expiry).json() == certificate | no_expiry
+    assert client.patch(expiry_path, headers=provider, json=dated).json() == certificate | dated
+    unknown = {"expires_on": None, "non_expiring": False}
+    assert client.patch(expiry_path, headers=provider, json=unknown).json() == certificate
+    assert client.get(certificate["url"], headers=provider).content == b"training evidence"
+    assert client.get("/crew-directory", headers=provider).json()["members"][0]["certificates"] == [certificate]
+
+
 def submit_roster(client, *, members=ROSTER):
     revision = handoff(client)["revision"]
     cxsp = auth("CX_SP", PROVIDER)
