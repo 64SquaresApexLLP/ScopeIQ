@@ -13,7 +13,6 @@ import { mutateApi, useApi } from '../../lib/useApi';
 
 const log = getLogger('admin');
 const STRUCTS = ['Monopole', 'Self-support tower', 'Guyed tower', 'Rooftop'] as const;
-const PH = '#A9B3C2';
 
 const US_STATES = new Set([
   'AL', 'AK', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'FL', 'GA', 'HI', 'ID', 'IL', 'IN', 'IA',
@@ -125,7 +124,7 @@ async function fetchReverseGeocode(latNum: number, lonNum: number): Promise<GeoR
   return { error: 'Could not resolve location for coordinates' };
 }
 
-function Field({ label, hint, error, badge, children, flex = 1 }: { label: string; hint?: string; error?: string; badge?: string; children: React.ReactNode; flex?: number }) {
+function Field({ label, error, badge, children, flex = 1 }: { label: string; error?: string; badge?: string; children: React.ReactNode; flex?: number }) {
   return (
     <View style={{ flex, minWidth: 120 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
@@ -142,7 +141,7 @@ function Field({ label, hint, error, badge, children, flex = 1 }: { label: strin
         {badge ? <Badge text={badge} color={colors.accent} /> : null}
       </View>
       {children}
-      {error ? <Text style={{ fontSize: 12, color: colors.danger, marginTop: 4 }}>{error}</Text> : hint ? <Text style={{ fontSize: 12, color: colors.muted, marginTop: 4 }}>{hint}</Text> : null}
+      {error ? <Text style={{ fontSize: 12, color: colors.danger, marginTop: 4 }}>{error}</Text> : null}
     </View>
   );
 }
@@ -386,7 +385,7 @@ export default function Admin() {
         <Chips value={section} onChange={setSection} options={[{ key: 'sites', label: 'Sites' }, { key: 'logins', label: 'User logins' }]} />
       </View>
       {section === 'logins' ? <ScoperLogins /> : <>
-      <Hero icon="settings" title="Create a site" subtitle="Adds the site with geolocation and its SharePoint folder so documents can be uploaded." />
+      <Hero icon="settings" title="Create a site" />
 
       <Card style={{ padding: space(5) }}>
         <View style={{ gap: space(4) }}>
@@ -394,18 +393,12 @@ export default function Admin() {
             <Field
               label="Site ID *"
               badge={isAutoSiteId ? 'Auto-generated' : undefined}
-              hint={
-                isAutoSiteId
-                  ? `Auto-generated: ${extractTwoLetterCode(state)}${extractTwoLetterCode(city)} + sequence`
-                  : '4 letters + 4 digits (e.g. HPUA0001, TXDA1024)'
-              }
-              error={siteId && !idOk ? 'Use 4 letters then 4 digits, e.g. HPUA0001' : undefined}
+              error={siteId && !idOk ? 'Use four letters followed by four digits.' : undefined}
             >
               <View style={{ flexDirection: 'row', gap: space(2), alignItems: 'center' }}>
                 <TextInput
                   style={[s.input, { flex: 1 }]}
-                  placeholder="HPUA0001"
-                  placeholderTextColor={PH}
+                  accessibilityLabel="Site ID"
                   value={siteId}
                   onChangeText={(t) => {
                     setSiteId(t.toUpperCase());
@@ -444,7 +437,7 @@ export default function Admin() {
               </View>
             </Field>
             <Field label="Site name *" flex={2}>
-              <TextInput style={s.input} placeholder="Lakewood Heights" placeholderTextColor={PH} value={name} onChangeText={setName} />
+              <TextInput style={s.input} accessibilityLabel="Site name" value={name} onChangeText={setName} />
             </Field>
           </View>
 
@@ -475,21 +468,19 @@ export default function Admin() {
             </View>
 
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space(3) }}>
-              <Field label="Latitude *" hint="e.g. 32.8341" error={lat && (isNaN(latN) || latN < -90 || latN > 90) ? 'Must be between -90 and 90' : undefined}>
+              <Field label="Latitude *" error={lat && (isNaN(latN) || latN < -90 || latN > 90) ? 'Must be between -90 and 90' : undefined}>
                 <TextInput
                   style={s.input}
-                  placeholder="32.8341"
-                  placeholderTextColor={PH}
+                  accessibilityLabel="Latitude"
                   value={lat}
                   onChangeText={setLat}
                   keyboardType="numeric"
                 />
               </Field>
-              <Field label="Longitude *" hint="e.g. -96.7512" error={lon && (isNaN(lonN) || lonN < -180 || lonN > 180) ? 'Must be between -180 and 180' : undefined}>
+              <Field label="Longitude *" error={lon && (isNaN(lonN) || lonN < -180 || lonN > 180) ? 'Must be between -180 and 180' : undefined}>
                 <TextInput
                   style={s.input}
-                  placeholder="-96.7512"
-                  placeholderTextColor={PH}
+                  accessibilityLabel="Longitude"
                   value={lon}
                   onChangeText={setLon}
                   keyboardType="numeric"
@@ -520,11 +511,7 @@ export default function Admin() {
                   {geoFeedback.message}
                 </Text>
               </View>
-            ) : (
-              <Muted style={{ fontSize: 11.5 }}>
-                Enter tower latitude and longitude to automatically reverse-geocode and suggest City and State.
-              </Muted>
-            )}
+            ) : null}
           </View>
 
           {/* City and State Inputs (Auto-suggested from Geolocation) */}
@@ -533,12 +520,10 @@ export default function Admin() {
               label="City *"
               flex={3}
               badge={isAutoSuggested ? 'Suggested' : undefined}
-              hint={isAutoSuggested ? 'Auto-suggested from coordinates (editable)' : 'City location'}
             >
               <TextInput
                 style={s.input}
-                placeholder="Dallas"
-                placeholderTextColor={PH}
+                accessibilityLabel="City"
                 value={city}
                 onChangeText={(t) => {
                   setCity(t);
@@ -547,16 +532,14 @@ export default function Admin() {
               />
             </Field>
             <Field
-              label="State *"
+              label="State or province *"
               flex={2}
               badge={isAutoSuggested ? 'Suggested' : undefined}
-              hint={isAutoSuggested ? 'Auto-suggested from coordinates (editable)' : 'State or province'}
-              error={state && !stateOk ? 'State name is required (min 2 characters)' : undefined}
+              error={state && !stateOk ? 'Enter a state or province with at least two characters.' : undefined}
             >
               <TextInput
                 style={s.input}
-                placeholder="State or Province (e.g. Himachal Pradesh, Texas)"
-                placeholderTextColor={PH}
+                accessibilityLabel="State or province"
                 value={state}
                 onChangeText={(t) => {
                   setState(t);
