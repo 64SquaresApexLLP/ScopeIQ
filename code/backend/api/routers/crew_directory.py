@@ -31,6 +31,11 @@ class ImportIn(BaseModel):
     non_expiring: bool = False
 
 
+class CertificateExpiryIn(BaseModel):
+    expires_on: date | None
+    non_expiring: bool
+
+
 def _owner(user: dict = Depends(current_user)) -> str:
     return directory.provider_for(user)
 
@@ -78,19 +83,23 @@ def update_member(crew_id: str, body: MemberIn, provider: str = Depends(_owner))
     return {"id": crew_id}
 
 
+def _expiry_values(expires_on: date | None, non_expiring: bool) -> dict:
+    if expires_on and non_expiring:
+        raise ValidationError("Choose an expiry date or mark the certificate as non-expiring.")
+    return {"EXPIRES_ON": expires_on.isoformat() if expires_on else None, "NON_EXPIRING": non_expiring}
+
+
 def _save_certificate(provider, crew_id, stream, filename, name, expires_on, non_expiring, certificate_id):
     repository = repo()
     directory.member_for(repository, provider, crew_id)
-    if expires_on and non_expiring:
-        raise ValidationError("Choose an expiry date or mark the certificate as non-expiring.")
+    expiry_values = _expiry_values(expires_on, non_expiring)
     if not filename or not name.strip():
         raise ValidationError("Enter a certificate name and choose a named file.")
     existing = repository.select(directory.CERTIFICATES, {"CERTIFICATE_ID": certificate_id, "PROVIDER": provider})
     if existing:
         return _certificate(existing[0])
     row = {"CERTIFICATE_ID": certificate_id, "PROVIDER": provider, "CREW_ID": crew_id, "NAME": name.strip(),
-           "FILENAME": filename, "EXPIRES_ON": expires_on.isoformat() if expires_on else None,
-           "NON_EXPIRING": non_expiring, "CREATED_AT": now_iso()}
+           "FILENAME": filename, **expiry_values, "CREATED_AT": now_iso()}
     path = directory.certificate_path(certificate_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("xb") as output:
@@ -118,6 +127,16 @@ def upload_certificate(crew_id: str, file: UploadFile = File(...), name: str = F
 def download_certificate(certificate_id: UUID, inline: bool = False, provider: str = Depends(_owner)):
     row = repo().get(directory.CERTIFICATES, CERTIFICATE_ID=certificate_id.hex, PROVIDER=provider)
     return scheduling._certificate_file(directory.certificate_file(certificate_id.hex), row["FILENAME"], inline)
+
+
+@router.patch("/certificates/{certificate_id}/expiry")
+def update_certificate_expiry(certificate_id: UUID, body: CertificateExpiryIn, provider: str = Depends(_owner)):
+    repository = repo()
+    scope = {"CERTIFICATE_ID": certificate_id.hex, "PROVIDER": provider}
+    row = repository.get(directory.CERTIFICATES, **scope)
+    values = _expiry_values(body.expires_on, body.non_expiring)
+    repository.update(directory.CERTIFICATES, values, scope)
+    return _certificate(row | values)
 
 
 def _site_sources(user: dict, site_id: str) -> list[dict]:

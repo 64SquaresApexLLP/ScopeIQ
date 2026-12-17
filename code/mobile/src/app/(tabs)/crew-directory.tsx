@@ -13,16 +13,21 @@ import { formatDate, toIsoDate } from '../../lib/format';
 import { useApi } from '../../lib/useApi';
 
 type CertificateFilter = 'all' | 'missing' | 'soon' | 'expired';
+type ExpiryDraft = { date: string; nonExpiring: boolean };
 
-function MemberEditor({ member, roles, close, saved }: {
-  member?: DirectoryMember; roles: string[]; close: () => void; saved: (certificateMember?: DirectoryMember) => void;
+function MemberEditor({ member, roles, close, refresh, saved }: {
+  member?: DirectoryMember; roles: string[]; close: () => void; refresh: () => Promise<void>;
+  saved: (certificateMember?: DirectoryMember) => void;
 }) {
   const [name, setName] = useState(member?.name ?? '');
   const [selected, setSelected] = useState(member?.roles ?? []);
   const [active, setActive] = useState(member?.active ?? true);
+  const [expiryDrafts, setExpiryDrafts] = useState<Record<string, ExpiryDraft>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
-  const canSave = !busy && !!name.trim() && selected.length > 0;
+  const validExpiryDates = Object.values(expiryDrafts).every(({ date, nonExpiring }) => nonExpiring || !date.trim() || !!toIsoDate(date));
+  const canSave = !busy && !!name.trim() && selected.length > 0 && validExpiryDates;
+  const saveLabel = member ? 'Save changes' : 'Save crew member';
   const save = async (addCertificate = false) => {
     if (!canSave) return;
     setBusy(true);
@@ -30,19 +35,32 @@ function MemberEditor({ member, roles, close, saved }: {
     try {
       const payload = { name: name.trim(), roles: selected, active };
       if (member) {
-        await api.patch(`${crewDirectoryPath}/members/${member.id}`, payload);
+        if (payload.name !== member.name || active !== member.active || selected.length !== member.roles.length
+          || selected.some((role) => !member.roles.includes(role))) {
+          await api.patch(`${crewDirectoryPath}/members/${member.id}`, payload);
+        }
+        for (const certificate of member.certificates) {
+          const draft = expiryDrafts[certificate.id];
+          if (!draft) continue;
+          const expiresOn = draft.nonExpiring ? null : toIsoDate(draft.date);
+          if (expiresOn === (certificate.expires_on ?? null) && draft.nonExpiring === certificate.non_expiring) continue;
+          await api.patch(`${certificate.url}/expiry`, { expires_on: expiresOn, non_expiring: draft.nonExpiring });
+        }
         saved();
       } else {
         const created = await api.post<DirectoryMember>(crewDirectoryPath, payload);
         saved(addCertificate ? created : undefined);
       }
-    } catch (err) { setError(err as ApiError); }
+    } catch (err) {
+      setError(err as ApiError);
+      if (member) await refresh();
+    }
     finally { setBusy(false); }
   };
 
   return <Dialog open title={member ? 'Edit crew member' : 'Add crew member'} onClose={() => { if (!busy) close(); }}
     footer={<>
-      <Button title={busy ? 'Saving…' : 'Save crew member'} kind={member ? 'primary' : 'secondary'} disabled={!canSave} onPress={() => save()} />
+      <Button title={busy ? 'Saving…' : saveLabel} kind={member ? 'primary' : 'secondary'} disabled={!canSave} onPress={() => save()} />
       {!member ? <Button title="Save and add certificate" disabled={!canSave} onPress={() => save(true)} /> : null}
     </>}>
     <TextInput style={s.input} value={name} onChangeText={setName} placeholder="Crew member name" accessibilityLabel="Crew member name" maxLength={120} editable={!busy} />
@@ -52,7 +70,23 @@ function MemberEditor({ member, roles, close, saved }: {
         disabled={busy} onPress={() => setSelected((previous) => previous.includes(role) ? previous.filter((item) => item !== role) : [...previous, role])} />)}
     </Row>
     {member ? <Chips options={[{key: 'active', label: 'Active'}, {key: 'inactive', label: 'Inactive'}]}
-      value={active ? 'active' : 'inactive'} onChange={(value) => setActive(value === 'active')} /> : null}
+      value={active ? 'active' : 'inactive'} onChange={(value) => { if (!busy) setActive(value === 'active'); }} /> : null}
+    {member?.certificates.length ? <>
+      <Text style={s.title}>Certificate expiry</Text>
+      {member.certificates.map((certificate) => {
+        const draft = expiryDrafts[certificate.id] ?? {
+          date: formatDate(certificate.expires_on) ?? '', nonExpiring: certificate.non_expiring,
+        };
+        const changeExpiry = (next: ExpiryDraft) => setExpiryDrafts((previous) => ({ ...previous, [certificate.id]: next }));
+        return <Row key={certificate.id} style={{ alignItems: 'flex-end' }}>
+          <CalendarDateInput label={`Expiry date for ${certificate.name}`} value={draft.date}
+            onChange={(date) => changeExpiry({ ...draft, date })} disabled={busy || draft.nonExpiring} />
+          <Button small kind={draft.nonExpiring ? 'primary' : 'secondary'} title="No expiry" disabled={busy}
+            onPress={() => changeExpiry({ ...draft, nonExpiring: !draft.nonExpiring })} />
+        </Row>;
+      })}
+      <Muted>Leave a date blank if expiry is unknown.</Muted>
+    </> : null}
     {error ? <ErrorView error={error} /> : null}
   </Dialog>;
 }
@@ -111,7 +145,7 @@ export default function CrewDirectoryScreen() {
   const directory = useApi<DirectoryData>(allowed ? crewDirectoryPath : null);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<CertificateFilter>('all');
-  const [editing, setEditing] = useState<DirectoryMember | 'new' | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
   const [certificateMember, setCertificateMember] = useState<DirectoryMember>();
   if (!allowed) return <EmptyState title="Crew Directory is available to CX SP." />;
 
@@ -122,6 +156,7 @@ export default function CrewDirectoryScreen() {
     if (filter === 'expired') return member.certificates.some((item) => certificateStatus(item) === 'Expired');
     return true;
   });
+  const editedMember = directory.data?.members.find((member) => member.id === editing);
 
   return <ScrollView style={s.screen} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
     <PageHeader title="Crew Directory" actions={<Button icon="plus" title="Add crew member" disabled={!directory.data} onPress={() => setEditing('new')} />} />
@@ -144,12 +179,13 @@ export default function CrewDirectoryScreen() {
           <Badge text={certificateStatus(item)} /><Muted>{formatDate(item.expires_on)}</Muted>
         </Row>)}
         <Row style={{ flexWrap: 'wrap', gap: space(2) }}>
-          <Button small kind="secondary" icon="edit-2" title="Edit member" onPress={() => setEditing(member)} />
+          <Button small kind="secondary" icon="edit-2" title="Edit" onPress={() => setEditing(member.id)} />
           <Button small kind="secondary" icon="plus" title="Add certificate" onPress={() => setCertificateMember(member)} />
         </Row>
       </Card>)}
     </> : null}
-    {editing && directory.data ? <MemberEditor member={editing === 'new' ? undefined : editing} roles={directory.data.roles}
+    {(editing === 'new' || editedMember) && directory.data ? <MemberEditor member={editedMember} roles={directory.data.roles}
+      refresh={() => directory.reload(true)}
       close={() => setEditing(null)} saved={(nextCertificateMember) => {
         setEditing(null);
         setCertificateMember(nextCertificateMember);
