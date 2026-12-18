@@ -1,9 +1,11 @@
+import * as DocumentPicker from 'expo-document-picker';
 import React, { useState } from 'react';
-import { Linking, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Linking, Platform, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { api, ApiError, authedUrl } from '../../lib/api';
+import { appendDocumentFile } from '../../lib/documentUpload';
 import { formatDate, label, roleLabel, when } from '../../lib/format';
 import { colors, font, radius, space, tint } from '../theme';
-import { Banner, Button, Chips, ErrorView, Icon, IconBadge, Muted, Row, s } from '../ui';
+import { Badge, Banner, Button, Chips, ErrorView, Icon, IconBadge, Muted, Row, s } from '../ui';
 import { certificateExpiryLabel, CrewDirectoryPicker } from './CrewDirectoryPicker';
 import type { DirectoryMember } from './CrewDirectoryPicker';
 import { isPhaseComplete, PhaseStaffing } from './PhaseStaffing';
@@ -17,6 +19,12 @@ type Member = { name: string; role: string; qualifications: string; documents?: 
   document_id?: string; name: string; url: string; expires_on?: string | null; non_expiring?: boolean;
 }[] };
 type SubmittedRoster = { members: Member[]; submitted_at?: string; submitted_by?: string };
+type CrewMemberDraft = {
+  name?: string;
+  qualifications?: string;
+  directoryMember?: DirectoryMember;
+  documents?: DocumentPicker.DocumentPickerAsset[];
+};
 type Availability = { material_date?: string; crew_date?: string; crane_date?: string; mos_ready?: boolean; notes?: string };
 type Scope = {
   access_method?: string;
@@ -56,6 +64,8 @@ export type Handoff = {
   scope?: Scope | null;
   scope_preview?: Scope | null;
   offer?: Offer | null;
+  rates_accepted?: boolean;
+  approved_budget?: WorkPlan | null;
   rate_request?: { role_rates_cents: Rates; crane_rate_cents?: number | null; reason: string; crew_change_requested?: boolean } | null;
   offer_messages?: OfferMessage[];
   roster?: SubmittedRoster | null;
@@ -71,7 +81,7 @@ const conversationOptions: { key: ConversationParticipant; label: string }[] = [
   { key: 'SCOPER', label: 'Scoper' },
   { key: 'CX_SP', label: 'CX Service Provider' },
 ];
-const providerActions = ['RATE_OFFER', 'RATE_CHANGE_DECLINED', 'CREW_RETURNED'];
+const providerActions = ['RATE_OFFER', 'RATE_CHANGE_DECLINED', 'RATE_ACCEPTED', 'CREW_RETURNED'];
 const maxCrewHeadcount = 100;
 // The TXAD0405 seven-day plan marks the two crane lifts on workdays 3 and 4.
 const txad0405CraneWorkdays = [3, 4] as const;
@@ -91,6 +101,7 @@ const panel = { gap: space(1.5), padding: space(3), borderRadius: radius.md, bac
 const eventTitles: Record<string, string> = {
   SCHEDULING_READY: 'Construction schedule sent to Project Manager', RATE_OFFER: 'Rate offer sent to CX SP',
   RATE_CHANGE_REQUEST: 'CX SP requested changes', RATE_CHANGE_DECLINED: 'Requested changes declined',
+  RATE_ACCEPTED: 'CX SP accepted crew rates',
   CREW_RETURNED: 'Crew returned for changes',
   CXSP_PLAN: 'CX SP sent availability to Scoper',
   WORK_DATES_PROPOSED: 'Scoper sent work dates for PM review',
@@ -106,7 +117,9 @@ function useSchedulingAction(siteId: string, reload: Reload) {
     setBusy(true);
     setError(null);
     try {
-      await api.post(`/scheduling/sites/${siteId}/${action}`, body);
+      const path = `/scheduling/sites/${siteId}/${action}`;
+      if (body instanceof FormData) await api.upload(path, body);
+      else await api.post(path, body);
       await reload(true);
       return true;
     } catch (e) {
@@ -141,6 +154,7 @@ function ConstructionSchedulePhases({ siteId, scope, preview, role, hasProvider,
   const canSend = total != null && total > 0 && total <= 366 && hasProvider && !busy;
 
   return <TimelineSection title="Construction Schedule Phases" bodyStyle={{ padding: 0, gap: 0 }}
+    needsAttention={canPrepare && hasProvider}
     summary={total == null ? undefined : <Muted>{dayLabel(total)}</Muted>}>
     <View style={{ padding: space(4), borderBottomWidth: 1, borderBottomColor: colors.border }}>
       <Muted>{canPrepare && pending.length ? 'Enter estimated days for each pending phase.'
@@ -376,8 +390,9 @@ function ProjectMessageThread({ siteId, toRole, contact, messages, replyTo, relo
   </View>;
 }
 
-export function TimelineConversation({ siteId, role, provider, initialThread, messages, replyTo, reload }: {
-  siteId: string; role: Role; provider?: string; initialThread?: string; messages: ProjectMessage[]; replyTo?: string | null; reload: Reload;
+export function TimelineConversation({ siteId, role, provider, initialThread, messages, replyTo, unread, reload }: {
+  siteId: string; role: Role; provider?: string; initialThread?: string; messages: ProjectMessage[]; replyTo?: string | null;
+  unread?: boolean; reload: Reload;
 }) {
   const options = conversationOptions.filter(({ key }) => key !== 'CX_SP' || !!provider);
   const [selection, setSelection] = useState(() => options.find(({ key }) => key === initialThread)?.key ?? 'PROJECT_MANAGER');
@@ -386,22 +401,25 @@ export function TimelineConversation({ siteId, role, provider, initialThread, me
   const contact = role === 'ADMIN' ? selected.label : 'Admin';
   const thread = messages.filter((item) => (item.participant_role ?? 'PROJECT_MANAGER') === participant);
   if (role !== 'ADMIN' && !thread.some((item) => item.role === 'ADMIN')) return null;
-  return <TimelineSection title={role === 'ADMIN' ? 'Timeline conversations' : 'Conversation with Admin'} openOnLink={!!initialThread}>
+  return <TimelineSection title={role === 'ADMIN' ? 'Timeline conversations' : 'Conversation with Admin'}
+    openOnLink={!!initialThread} needsAttention={unread || !!replyTo}>
     {role === 'ADMIN' ? <Chips options={options} value={selected.key} onChange={setSelection} /> : null}
     <ProjectMessageThread key={`${participant}:${replyTo ?? ''}`} siteId={siteId} toRole={role === 'ADMIN' ? participant : 'ADMIN'}
       contact={contact} messages={thread} replyTo={replyTo} reload={reload} />
   </TimelineSection>;
 }
 
-export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, plannedCraneDays, workEnd, activities, reload,
-  renderSubmittedRoster, openSubmittedRoster = false }: {
+export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, documentedCrewCount, plannedCraneDays, workEnd, activities, reload,
+  renderSubmittedRoster, openSubmittedRoster = false, certificatesNeedReview = false }: {
   siteId: string; role: Role; handoff: Handoff; hasProvider: boolean;
-  crewPlan?: { finalized?: boolean; version?: string | null; work_plan?: WorkPlan | null } | null;
+  crewPlan?: { finalized?: boolean; crew_approved?: boolean; version?: string | null; work_plan?: WorkPlan | null } | null;
+  documentedCrewCount?: number;
   plannedCraneDays?: number | null; workEnd?: string | null; activities: string[]; reload: Reload;
   renderSubmittedRoster?: (roster: SubmittedRoster | null | undefined) => React.ReactNode;
   openSubmittedRoster?: boolean;
+  certificatesNeedReview?: boolean;
 }) {
-  const { scope, offer, rate_request: request, revision, roster } = handoff;
+  const { scope, offer, rate_request: request, revision, roster, approved_budget: approvedBudget } = handoff;
   const crewFinalized = crewPlan?.finalized === true;
   const pm = role === 'PROJECT_MANAGER';
   const submittedRoster = renderSubmittedRoster && (roster || crewFinalized) ? renderSubmittedRoster(roster)
@@ -422,21 +440,25 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
   const requestedCraneRate = request?.crane_rate_cents ?? offer?.crane_rate_cents ?? null;
   const [craneRate, setCraneRate] = useState(() => ((requestedCraneRate ?? defaultCraneRentalRateCents) / 100).toFixed(2));
   const [planDraft, setPlanDraft] = useState(() => createWorkPlanDraft(offer?.work_plan, suggestedActivities(scope)));
-  const [members, setMembers] = useState<Record<string, DirectoryMember | null>>({});
+  const [members, setMembers] = useState<Record<string, CrewMemberDraft>>({});
   const [directorySlot, setDirectorySlot] = useState<{ key: string; role: string } | null>(null);
+  const [pickingDocuments, setPickingDocuments] = useState(false);
+  const [documentError, setDocumentError] = useState<Error | null>(null);
   const { busy, error, send } = useSchedulingAction(siteId, reload);
   const provider = role === 'CX_SP';
   const pmCanOffer = pm && !!scope && !!revision && !roster;
-  const pmMayOffer = pmCanOffer && (!offer || !!request || editingOffer || handoff.action === 'CREW_RETURNED');
+  const pmNeedsOffer = pmCanOffer && (!offer || !!request);
+  const pmMayOffer = pmNeedsOffer || (pmCanOffer && (editingOffer || handoff.action === 'CREW_RETURNED'));
   const payTerms = pmMayOffer ? standardCrewPayTerms : offer?.crew_pay_terms;
   const providerMayRespond = provider && !!offer && providerActions.includes(handoff.action ?? '');
   const crane = method === 'CRANE';
   const offeredRoles = Object.keys(counts).filter((name) => crane || nonCraneRoles.has(name));
   const pricedRoles = pm ? offeredRoles.filter((key) => counts[key] > 0) : Object.keys(offer?.role_rates_cents ?? {});
   const planningCounts = Object.fromEntries(pricedRoles.map((name) => [name, counts[name]]));
-  const pricedDraft = { ...planDraft, rates, craneRate };
+  const pricedDraft = { ...planDraft, rates, craneRate, plannedWorkdayHours: String(standardCrewPayTerms.workday_hours) };
   const cranePlan = siteId === 'TXAD0405' && scope?.estimated_work_days === 7 ? txad0405CraneWorkdays : plannedCraneDays ?? 0;
   const quote = pmMayOffer ? prepareWorkPlan(pricedDraft, planningCounts, crane, cranePlan) : null;
+  const pmCanFinalize = pm && offer && roster && revision && !crewFinalized;
   const proposed = pricedRoles.flatMap((name) => {
     const rate = parseRate(rates[name] ?? '');
     return rate == null ? [] : [[name, rate] as const];
@@ -445,9 +467,9 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
   const proposalComplete = pricedRoles.length === proposed.length && (!crane || proposedCraneRate != null);
   const proposalChanged = proposed.some(([name, rate]) => rate !== offer?.role_rates_cents[name])
     || (crane && proposedCraneRate !== offer?.crane_rate_cents);
-  const displayedPlan = crewFinalized ? crewPlan.work_plan : offer?.work_plan;
+  const displayedPlan = crewFinalized ? crewPlan.work_plan : approvedBudget ?? offer?.work_plan;
   const showSentOffer = !!offer && !crewFinalized && (provider || (pmCanOffer && !pmMayOffer));
-  const displayedCosts = crewFinalized ? displayedPlan?.costs : showSentOffer ? offerCosts(offer) : null;
+  const displayedCosts = crewFinalized || approvedBudget ? displayedPlan?.costs : showSentOffer ? offerCosts(offer) : null;
   const displayedDays = displayedPlan?.days.length;
   const requestedCosts = request && !request.crew_change_requested && offer
     ? offerCosts(offer, request.role_rates_cents, requestedCraneRate) : null;
@@ -455,19 +477,61 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
     ? offerCosts(offer, Object.fromEntries(proposed), proposedCraneRate) : null;
   const crewSlots = Object.entries(offer?.role_counts ?? {}).flatMap(([role, count]) => Array.from(
     { length: count }, (_, index) => ({ key: `${role}:${index}`, role, index })));
+  const crewCount = roster?.members.length ?? crewSlots.length;
+  const membersWithDocuments = roster
+    ? documentedCrewCount ?? roster.members.filter((member) => member.documents?.length).length
+    : crewSlots.filter(({ key }) => members[key]?.documents?.length || members[key]?.directoryMember?.certificates.length).length;
+  const documentsComplete = crewCount > 0 && membersWithDocuments === crewCount;
+  const documentStatus = documentsComplete ? (roster ? 'Documents uploaded' : 'Documents attached')
+    : membersWithDocuments > 0 ? `Documents pending (${membersWithDocuments}/${crewCount})` : 'Documents pending';
   const filled = crewSlots.flatMap(({ key, role }) => {
-    const member = members[key];
-    return member ? [{ name: member.name, role, directory_member_id: member.id }] : [];
+    const draft = members[key];
+    const name = draft?.directoryMember?.name ?? draft?.name?.trim();
+    return name ? [{
+      member: { name, role, qualifications: draft.qualifications?.trim() ?? '', directory_member_id: draft.directoryMember?.id },
+      documents: draft.documents ?? [],
+    }] : [];
   });
+  const updateMember = (key: string, fields: CrewMemberDraft) => {
+    setMembers((previous) => ({ ...previous, [key]: { ...previous[key], ...fields } }));
+  };
+  const pickCrewDocuments = async (key: string) => {
+    const nativePicker = Platform.OS !== 'web';
+    if (nativePicker) setPickingDocuments(true);
+    setDocumentError(null);
+    try {
+      const result = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true, base64: false });
+      if (!result.canceled) setMembers((previous) => ({ ...previous, [key]: {
+        ...previous[key], documents: [...(previous[key]?.documents ?? []), ...result.assets],
+      } }));
+    } catch {
+      setDocumentError(new Error('Could not open the document picker. Try attaching the documents again.'));
+    } finally {
+      if (nativePicker) setPickingDocuments(false);
+    }
+  };
   const submitRoster = () => {
-    if (filled.length === crewSlots.length) return send('submit-crew', { revision, members: filled });
+    if (!handoff.rates_accepted || filled.length !== crewSlots.length || pickingDocuments) return;
+    const roster = { revision, members: filled.map(({ member }) => member) };
+    const files = filled.flatMap(({ documents }, index) => documents.map((file) => ({ index, file })));
+    if (!files.length) return send('submit-crew', roster);
+    const form = new FormData();
+    form.append('roster', JSON.stringify({ ...roster, file_member_indexes: files.map(({ index }) => index) }));
+    for (const { file } of files) appendDocumentFile(form, 'files', file);
+    return send('submit-crew-with-documents', form);
   };
 
   return <>
     {!provider && (scope || handoff.scope_preview) ? <ConstructionSchedulePhases siteId={siteId}
       scope={scope} preview={handoff.scope_preview} role={role} hasProvider={hasProvider} reload={reload} /> : null}
 
-    {(pm || provider) ? <TimelineSection title={crewFinalized ? 'Finalized crew and budget' : 'Crew rate offer'} bodyStyle={{ gap: space(4) }}>
+    {(pm || provider) ? <TimelineSection title={crewFinalized ? 'Finalized crew and budget' : 'Crew rate offer'}
+      bodyStyle={{ gap: space(4) }} defaultOpen={providerMayRespond || !!pmCanFinalize}
+      needsAttention={providerMayRespond || (!crewFinalized && (pmNeedsOffer || !!pmCanFinalize))}
+      summary={crewCount > 0 ? <Row style={offerStyles.statusBadges}>
+        <Badge text={roster ? 'Crew details submitted' : 'Crew details pending'} color={roster ? colors.ok : colors.warn} />
+        <Badge text={documentStatus} color={documentsComplete ? (roster ? colors.ok : colors.info) : colors.warn} />
+      </Row> : undefined}>
       {!scope && !offer && !crewFinalized ? <Muted>{pm ? 'Waiting for the Scoper’s crew plan and estimated working days.' : 'Waiting for a rate offer from the Project Manager.'}</Muted> : null}
       {scope || offer ? <Row>
         <Text style={title}>Access method</Text>
@@ -475,9 +539,15 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
       </Row> : null}
       {pm && offer && handoff.action === 'RATE_OFFER' && !editingOffer ? (
         <Banner kind="info" title={offer.is_revised ? 'Revised offer sent to CX SP' : 'Offer sent to CX SP'}>
-          Waiting for CX SP to review the offer and submit their crew.
+          Waiting for CX SP to review the rates.
         </Banner>
       ) : null}
+      {handoff.rates_accepted && !roster && !request && !editingOffer ? <Banner kind="ok" title="Rates accepted">
+        {provider ? 'You can return to submit the crew when it’s ready.' : 'Waiting for CX SP to submit the crew.'}
+      </Banner> : null}
+      {!crewFinalized && crewPlan?.crew_approved ? <Banner kind="ok" title="Crew approved">
+        Budget approval is pending.
+      </Banner> : null}
       {payTerms ? <Banner kind="info" icon="clock" title={`${payTerms.workday_hours}-hour standard workday`}>
         <Text style={s.body}>
           {`Each hour worked beyond ${payTerms.workday_hours} hours in a day is paid at `}
@@ -486,11 +556,12 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
         </Text>
       </Banner> : null}
       {crewFinalized || showSentOffer ? <>
-        {displayedDays ? <Muted>{`${crewFinalized ? 'Working days' : 'Offered working days'} · ${displayedDays}`}</Muted> : null}
+        {displayedDays ? <Muted>{`${crewFinalized || approvedBudget ? 'Working days' : 'Offered working days'} · ${displayedDays}`}</Muted> : null}
         {displayedPlan?.planned_workday_hours != null ? <Muted>{`Planned crew hours per workday · ${displayedPlan.planned_workday_hours}`}</Muted> : null}
         {displayedCosts ? <TimelineSection title="Budget breakdown">
           <CostBreakdown costs={displayedCosts} craneRate={displayedPlan?.crane_rate_cents ?? null}
-            days={displayedPlan?.days} roleCounts={offer?.role_counts} finalized={crewFinalized} />
+            days={displayedPlan?.days} roleCounts={offer?.role_counts} finalized={crewFinalized}
+            totalLabel={approvedBudget && !crewFinalized ? 'Approved budget' : undefined} />
         </TimelineSection>
           : offer ? <RatesSummary rates={offer.role_rates_cents} counts={offer.role_counts} crane={offer.crane_rate_cents} /> : null}
       </> : null}
@@ -501,7 +572,9 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
             days={offer?.work_plan?.days} roleCounts={offer?.role_counts} totalLabel="Proposed total" />
           : <RatesSummary rates={request.role_rates_cents} crane={requestedCraneRate} />}
       </View> : null}
-      {offer && pmCanOffer && !request && handoff.action !== 'CREW_RETURNED' ? <Row>
+      {offer && pmCanOffer && !request && handoff.action !== 'CREW_RETURNED' ? <Row style={offerStyles.offerActions}>
+        {!approvedBudget && !editingOffer && displayedCosts ? <Button small icon="check-circle" title="Approve budget"
+          disabled={busy} onPress={() => send('approve-offered-budget', { offer_id: offer.id })} /> : null}
         <Button small kind="secondary" title={editingOffer ? 'Hide offer editor' : 'Revise offer'} disabled={busy}
           onPress={() => setEditingOffer((open) => !open)} />
       </Row> : null}
@@ -518,7 +591,7 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
           </View>
           {pm && quote ? <View style={offerStyles.estimateColumn}>
             <WorkPlanEstimate draft={pricedDraft} usesCrane={crane} busy={busy} quote={quote}
-              onCraneRateChange={setCraneRate} onChange={setPlanDraft} />
+              onCraneRateChange={setCraneRate} onChange={setPlanDraft} showPlannedHoursInput={false} />
           </View> : null}
         </Row>
         {proposedCosts ? <CostBreakdown costs={proposedCosts} craneRate={proposedCraneRate}
@@ -538,9 +611,13 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
             crane_rate_cents: quote.plan.crane_rate_cents, work_days: quote.plan.days,
             planned_workday_hours: quote.plan.planned_workday_hours, note })} />
       </View> : null}
-      {providerMayRespond ? <>
-        <Button small kind="secondary" title={countering ? 'Cancel change request' : 'Request changes'} disabled={busy}
-          onPress={() => setCountering(!countering)} />
+      {providerMayRespond && offer ? <>
+        <Row style={offerStyles.offerActions}>
+          {!handoff.rates_accepted && !countering ? <Button small icon="check" title="Accept rates" disabled={busy}
+            onPress={() => send('accept-rates', { offer_id: offer.id })} /> : null}
+          <Button small kind="secondary" title={countering ? 'Cancel change request' : 'Request changes'} disabled={busy}
+            onPress={() => setCountering(!countering)} />
+        </Row>
         {countering ? <>
           <TextInput style={s.input} accessibilityLabel="Requested changes" placeholder="Describe what you’d like to change"
             value={reason} onChangeText={setReason} maxLength={500} multiline editable={!busy} />
@@ -551,12 +628,20 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
         </> : <View style={rosterStyles.section}>
           <RosterHeader>Crew roster</RosterHeader>
           {crewSlots.map(({ key, role, index }, position) => {
-            const member = members[key];
+            const draft = members[key];
+            const member = draft?.directoryMember;
+            const positionLabel = `${role} ${index + 1}`;
+            const documents = draft?.documents ?? [];
+            const editingDisabled = busy || pickingDocuments;
             return <View key={key} style={[rosterStyles.member, position > 0 && rosterStyles.divider]}>
               <Row style={rosterStyles.selectionRow}>
-                <Text style={[rosterStyles.memberTitle, rosterStyles.roleLabel]}>{`${role} ${index + 1}`}</Text>
-                <Button small kind="secondary" icon="users" title={member ? 'Change selection' : 'Select from Crew Directory'}
-                  disabled={busy} onPress={() => setDirectorySlot({ key, role })} />
+                <Text style={[rosterStyles.memberTitle, rosterStyles.roleLabel]}>{positionLabel}</Text>
+                <Row style={offerStyles.offerActions}>
+                  {member ? <Button small kind="secondary" title="Enter manually" disabled={editingDisabled}
+                    onPress={() => setMembers((previous) => ({ ...previous, [key]: {} }))} /> : null}
+                  <Button small kind="secondary" icon="users" title={member ? 'Change selection' : 'Select from Crew Directory'}
+                    disabled={editingDisabled} onPress={() => setDirectorySlot({ key, role })} />
+                </Row>
               </Row>
               {member ? <View style={rosterStyles.memberDetails}>
                 <Text style={rosterStyles.memberTitle}>{member.name}</Text>
@@ -568,28 +653,55 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
                   </Row>
                 )) : <Muted>No saved certificates</Muted>}
               </View> : null}
+              <Row style={rosterStyles.fields}>
+                {!member ? <TextInput style={[s.input, rosterStyles.field]} accessibilityLabel={`${positionLabel} name`}
+                  placeholder={`${positionLabel} name`} placeholderTextColor={colors.muted}
+                  value={draft?.name ?? ''} maxLength={120} editable={!editingDisabled}
+                  onChangeText={(name) => updateMember(key, { name })} /> : null}
+                <TextInput style={[s.input, rosterStyles.field]} accessibilityLabel={`${positionLabel} qualifications`}
+                  placeholder="Qualifications / certifications" placeholderTextColor={colors.muted}
+                  value={draft?.qualifications ?? ''} maxLength={400}
+                  editable={!editingDisabled} onChangeText={(qualifications) => updateMember(key, { qualifications })} />
+              </Row>
+              {documents.map((file, fileIndex) => <Row key={`${file.uri}:${fileIndex}`} style={rosterStyles.certificatePreview}>
+                <Icon name="file-text" size={15} color={colors.accent} />
+                <Muted style={rosterStyles.certificateLabel}>{file.name}</Muted>
+                <Button small kind="ghost" title="Remove" disabled={editingDisabled}
+                  onPress={() => updateMember(key, { documents: documents.filter((_, i) => i !== fileIndex) })} />
+              </Row>)}
+              <Button small kind="secondary" icon="upload" title="Attach documents" style={rosterStyles.documentAction}
+                disabled={editingDisabled} onPress={() => void pickCrewDocuments(key)} />
             </View>;
           })}
           {directorySlot ? <CrewDirectoryPicker role={directorySlot.role} workEnd={workEnd}
-            taken={Object.entries(members).flatMap(([key, member]) => key !== directorySlot.key && member ? [member.id] : [])}
-            memberId={members[directorySlot.key]?.id}
+            taken={Object.entries(members).flatMap(([key, draft]) => key !== directorySlot.key && draft.directoryMember ? [draft.directoryMember.id] : [])}
+            memberId={members[directorySlot.key]?.directoryMember?.id}
             close={() => setDirectorySlot(null)} choose={(member) => {
-              setMembers((previous) => ({ ...previous, [directorySlot.key]: member }));
+              setMembers((previous) => {
+                const current = previous[directorySlot.key];
+                const enteredName = current?.name?.trim().toLowerCase();
+                const keepDetails = current?.directoryMember ? current.directoryMember.id === member?.id
+                  : !enteredName || enteredName === member?.name.toLowerCase();
+                const details = keepDetails ? current : {};
+                return { ...previous, [directorySlot.key]: member ? { ...details, directoryMember: member } : {} };
+              });
               setDirectorySlot(null);
             }} /> : null}
           <View style={[rosterStyles.footer, rosterStyles.divider]}>
+            {documentError ? <ErrorView error={documentError} /> : null}
+            {!handoff.rates_accepted ? <Muted>Accept the rates before submitting the crew.</Muted> : null}
             <Row style={rosterStyles.submitRow}>
-              <Button icon="send" title="Accept rates and submit crew"
-                disabled={busy || filled.length !== crewSlots.length}
+              <Button icon="send" title="Submit crew"
+                disabled={busy || pickingDocuments || !handoff.rates_accepted || filled.length !== crewSlots.length}
                 onPress={submitRoster} />
             </Row>
           </View>
         </View>}
       </> : null}
-      {pm && offer && roster && revision && !crewFinalized ? (
+      {pmCanFinalize ? (
         <ProjectWorkPlanEditor key={crewPlan?.version ?? 'initial'} siteId={siteId} offer={offer} rosterVersion={revision}
           crewVersion={crewPlan?.version} workPlan={crewPlan?.work_plan} members={roster.members}
-          activities={activities} reload={reload} />
+          approvedBudget={approvedBudget} crewApproved={crewPlan?.crew_approved} activities={activities} reload={reload} />
       ) : null}
       {pm && (request || (roster && !crewFinalized)) ? <>
         <TextInput style={s.input} accessibilityLabel={request ? 'Reason for declining changes' : 'Reason for returning the crew'}
@@ -601,7 +713,7 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
       {error ? <ErrorView error={error} /> : null}
     </TimelineSection> : null}
     {(pm || provider) && submittedRoster ? <TimelineSection title={pm ? 'Received certificates' : 'Submitted Documents'}
-      openOnLink={openSubmittedRoster} bodyStyle={{ padding: 0 }}>
+      openOnLink={openSubmittedRoster} needsAttention={certificatesNeedReview} bodyStyle={{ padding: 0 }}>
       {submittedRoster}
     </TimelineSection> : null}
 
@@ -609,6 +721,8 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
 }
 
 const offerStyles = StyleSheet.create({
+  offerActions: { flexWrap: 'wrap' },
+  statusBadges: { flexShrink: 1, maxWidth: '70%', flexWrap: 'wrap', justifyContent: 'flex-end', gap: space(1) },
   overtimePremium: { color: tint.info.fg, fontWeight: '700' },
   activityEntry: {
     alignItems: 'flex-start', gap: space(3), padding: space(3), borderRadius: radius.md, backgroundColor: colors.surfaceAlt,
@@ -652,7 +766,9 @@ const rosterStyles = StyleSheet.create({
   memberTitle: { ...title, fontSize: 14, lineHeight: 20 },
   roleLabel: { color: colors.accent },
   divider: { borderTopWidth: 1, borderTopColor: colors.border },
-  selectionRow: { justifyContent: 'space-between', gap: space(2) },
+  selectionRow: { justifyContent: 'space-between', flexWrap: 'wrap', gap: space(2) },
+  fields: { alignItems: 'flex-start', flexWrap: 'wrap', gap: space(3) },
+  field: { flexGrow: 1, flexShrink: 1, flexBasis: 220, minWidth: 0, maxWidth: '100%' },
   certificatePreview: { flexWrap: 'nowrap', gap: space(1.5) },
   certificateLabel: { flex: 1, minWidth: 0 },
   documentAction: { alignSelf: 'flex-start' },
@@ -660,13 +776,16 @@ const rosterStyles = StyleSheet.create({
   submitRow: { justifyContent: 'flex-end' },
 });
 
-function ProjectWorkPlanEditor({ siteId, offer, rosterVersion, crewVersion, workPlan, members, activities, reload }: {
+function ProjectWorkPlanEditor({ siteId, offer, rosterVersion, crewVersion, workPlan, members, approvedBudget, crewApproved,
+  activities, reload }: {
   siteId: string; offer: Offer; rosterVersion: string; crewVersion?: string | null;
-  workPlan?: WorkPlan | null; members: Member[]; activities: string[]; reload: Reload;
+  workPlan?: WorkPlan | null; members: Member[]; approvedBudget?: WorkPlan | null; crewApproved?: boolean;
+  activities: string[]; reload: Reload;
 }) {
+  const initialPlan = workPlan ?? approvedBudget ?? offer.work_plan;
   const [draft, setDraft] = useState(() => createWorkPlanDraft({
-    days: workPlan?.days ?? offer.work_plan?.days ?? [], role_rates_cents: offer.role_rates_cents, crane_rate_cents: offer.crane_rate_cents,
-    planned_workday_hours: workPlan?.planned_workday_hours ?? offer.work_plan?.planned_workday_hours,
+    days: initialPlan?.days ?? [], role_rates_cents: offer.role_rates_cents, crane_rate_cents: offer.crane_rate_cents,
+    planned_workday_hours: initialPlan?.planned_workday_hours,
   }, activities));
   const { busy, error, send } = useSchedulingAction(siteId, reload);
   const usesCrane = offer.access_method === 'CRANE';
@@ -678,22 +797,34 @@ function ProjectWorkPlanEditor({ siteId, offer, rosterVersion, crewVersion, work
     days: (previous.days.length ? previous.days : quote.plan.days)
       .map((day, i) => i === dayIndex ? { ...day, phases } : day),
   }));
-  const save = (finalized: boolean) => send('crew-plan', {
-    roster_version: rosterVersion, crew_version: crewVersion, work_plan: quote.plan, finalized,
+  const bothApprovalsPending = !crewApproved && !approvedBudget;
+  const canFinalize = !busy && !incompletePhases && !quote.invalidCraneWorkdays && !!quote.costs;
+  const save = (approval?: 'CREW' | 'BUDGET' | 'BOTH') => send('crew-plan', {
+    roster_version: rosterVersion, crew_version: crewVersion, work_plan: quote.plan, approval,
   });
   return <View style={offerStyles.offerFooter}>
     <Text accessibilityRole="header" style={title}>Finalize crew, work plan and budget</Text>
     {!quote.costs ? <RatesSummary rates={offer.role_rates_cents} counts={offer.role_counts} crane={offer.crane_rate_cents} /> : null}
-    <WorkPlanEstimate draft={draft} usesCrane={usesCrane} busy={busy} quote={quote} onChange={setDraft} showFullBreakdown />
+    {approvedBudget?.costs ? <>
+      <Muted>{`Planned crew hours per workday · ${approvedBudget.planned_workday_hours}`}</Muted>
+      <CostBreakdown costs={approvedBudget.costs} craneRate={approvedBudget.crane_rate_cents}
+        days={approvedBudget.days} roleCounts={offer.role_counts} totalLabel="Approved budget" />
+    </> : <WorkPlanEstimate draft={draft} usesCrane={usesCrane} busy={busy} quote={quote} onChange={setDraft} showFullBreakdown />}
     <PhaseStaffing days={quote.plan.days} members={members} busy={busy} onChange={updatePhases} />
     {incompletePhases ? <Muted>Enter an activity, valid times and crew members for every added phase.</Muted> : null}
+    {!crewApproved && approvedBudget ? <Muted>Finalizing will approve the crew and notify CX SP.</Muted> : null}
     {error ? <ErrorView error={error} /> : null}
-    <Row style={rosterStyles.submitRow}>
+    <Row style={{ ...rosterStyles.submitRow, ...offerStyles.offerActions }}>
       <Button small kind="secondary" title="Save draft"
         disabled={busy || incompletePhases || quote.invalidCraneWorkdays || !quote.plan.days.length || quote.plan.planned_workday_hours == null}
-        onPress={() => save(false)} />
-      <Button small icon="check-circle" title="Finalize and notify CX SP"
-        disabled={busy || incompletePhases || !quote.costs} onPress={() => save(true)} />
+        onPress={() => save()} />
+      {bothApprovalsPending ? <>
+        <Button small kind="secondary" title="Approve crew"
+          disabled={busy || incompletePhases || quote.invalidCraneWorkdays} onPress={() => save('CREW')} />
+        <Button small kind="secondary" title="Approve budget" disabled={!canFinalize} onPress={() => save('BUDGET')} />
+      </> : null}
+      <Button small icon="check-circle" title="Finalize and notify CX SP" disabled={!canFinalize}
+        onPress={() => save(bothApprovalsPending ? 'BOTH' : crewApproved ? 'BUDGET' : 'CREW')} />
     </Row>
   </View>;
 }

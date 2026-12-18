@@ -266,7 +266,8 @@ export function UsdDailyRateInput({ value, label, disabled, onChange, showUnit =
   </Row>;
 }
 
-export function WorkPlanEstimate({ draft, usesCrane, busy, quote, onChange, onCraneRateChange, showFullBreakdown = false }: {
+export function WorkPlanEstimate({ draft, usesCrane, busy, quote, onChange, onCraneRateChange, showFullBreakdown = false,
+  showPlannedHoursInput = true }: {
   draft: WorkPlanDraft;
   usesCrane: boolean;
   busy: boolean;
@@ -274,6 +275,7 @@ export function WorkPlanEstimate({ draft, usesCrane, busy, quote, onChange, onCr
   onChange: React.Dispatch<React.SetStateAction<WorkPlanDraft>>;
   onCraneRateChange?: (value: string) => void;
   showFullBreakdown?: boolean;
+  showPlannedHoursInput?: boolean;
 }) {
   const [showBreakdown, setShowBreakdown] = useState(false);
   const { plan, costs, invalidCraneWorkdays } = quote;
@@ -310,7 +312,7 @@ export function WorkPlanEstimate({ draft, usesCrane, busy, quote, onChange, onCr
             value={draft.fallbackWorkdays} maxLength={3} editable={!busy}
             onChangeText={(value) => onChange((previous) => ({ ...previous, fallbackWorkdays: value }))} />
         </View> : null}
-        <View style={styles.field}>
+        {showPlannedHoursInput ? <View style={styles.field}>
           <Text style={styles.title}>Planned crew hours per workday</Text>
           <TextInput style={s.input} keyboardType="decimal-pad" accessibilityLabel="Planned crew hours per workday"
             value={draft.plannedWorkdayHours} maxLength={5} editable={!busy}
@@ -318,7 +320,7 @@ export function WorkPlanEstimate({ draft, usesCrane, busy, quote, onChange, onCr
           {plan.planned_workday_hours == null ? <Text style={styles.workdayError}>
             Enter 1 to 24 hours in 15-minute increments.
           </Text> : null}
-        </View>
+        </View> : null}
         {usesCrane && onCraneRateChange ? <View style={styles.field}>
           <Text style={styles.title}>Crane rental rate</Text>
           <UsdDailyRateInput value={draft.craneRate} label="Crane rental rate in USD per day"

@@ -13,6 +13,7 @@ import { compareCrewRoles, formatCost, WorkPlanCostSummary } from '../../compone
 import { CrewHandoffCard, Roster, SchedulingActivity, TimelineConversation } from '../../components/scheduling/CrewHandoff';
 import { certificateStatus } from '../../components/scheduling/CrewDirectoryPicker';
 import { DailyCrewHours } from '../../components/scheduling/DailyCrewHours';
+import { SiteWeather } from '../../components/scheduling/SiteWeather';
 import { TimelineSection } from '../../components/scheduling/TimelineSection';
 import type { Handoff } from '../../components/scheduling/CrewHandoff';
 import type { WorkPlan } from '../../components/scheduling/WorkPlan';
@@ -36,6 +37,7 @@ interface ReqItem {
 }
 
 interface CxspPlan {
+  version?: string;
   roster_version?: string | null;
   mos_ready?: boolean;
   material_date?: string | null;
@@ -70,6 +72,10 @@ interface AdminDecision {
   note?: string | null;
   decided_by?: string | null;
   decided_at?: string | null;
+  weather_hold_history?: {
+    work_date: string; previous_end_date: string; work_end_date: string;
+    note: string; approved_at: string; approved_by: string;
+  }[];
 }
 
 interface WorkDateReview {
@@ -97,6 +103,7 @@ interface CrewSummary {
   dedicated_spotter: boolean | null;
   lift_plan_reference?: string | null;
   finalized?: boolean;
+  crew_approved?: boolean;
   version?: string | null;
   crew_count_change?: { reason: string | null; changes: { role: string; before: number; after: number }[] } | null;
   work_plan?: WorkPlan | null;
@@ -206,6 +213,8 @@ interface SiteSchedule {
   work_date_review?: WorkDateReview | null;
   cxsp_replies?: CxspReply[];
 }
+
+type TimelineNotice = { ENTITY_TYPE: string; ENTITY_ID?: string | null };
 
 function formatDays(days: number) {
   return `${days.toLocaleString()} ${days === 1 ? 'day' : 'days'}`;
@@ -410,8 +419,10 @@ function CrewRequirementsCard({ crew, crewPermits }: { crew: CrewSummary; crewPe
   </TimelineSection>;
 }
 
-function ProviderSubmissionCard({ site, canReview, showCosts = false, showBudgetBreakdown = true, showCrewDocuments = false, reload }: {
+function ProviderSubmissionCard({ site, canReview, forwardedByScoper = false, showCosts = false, showBudgetBreakdown = true,
+  showCrewDocuments = false, needsAttention = false, reload }: {
   site: SiteSchedule; canReview: boolean; showCosts?: boolean; showBudgetBreakdown?: boolean; showCrewDocuments?: boolean;
+  forwardedByScoper?: boolean; needsAttention?: boolean;
   reload: () => Promise<void>;
 }) {
   const version = site.handoff_version;
@@ -419,7 +430,9 @@ function ProviderSubmissionCard({ site, canReview, showCosts = false, showBudget
   const plan = canReview && !version ? null : site.cxsp_plan;
   const members = version ? (site.crew?.members ?? []) : [];
   const workPlan = showCosts && version ? site.crew?.work_plan : null;
-  const availabilityReceived = !!plan?.finalized && !!plan.mos_ready;
+  const availabilityReceived = !!plan?.finalized;
+  const proposal = forwardedByScoper ? site.work_date_review : null;
+  const onlyReplies = !plan && !canReview && !workPlan && !!site.cxsp_replies?.length;
   const [requestNote, setRequestNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
@@ -442,22 +455,27 @@ function ProviderSubmissionCard({ site, canReview, showCosts = false, showBudget
   };
 
   return <>
-    <TimelineSection title={canReview ? 'CX SP Submission Review' : 'CX SP Scheduling Plan'}
-      subtitle={plan?.submitted_at ? `Submitted ${when(plan.submitted_at)}` : undefined}
-      summary={<Badge text={!showCosts && availabilityReceived ? 'Availability received'
+    <TimelineSection title={proposal ? 'Scheduling Plan from Scoper' : canReview ? 'CX SP Submission Review'
+        : onlyReplies ? 'CX SP replies' : 'CX SP Scheduling Plan'}
+      needsAttention={needsAttention || (canReview && !!version && !review)}
+      subtitle={plan?.submitted_at ? `${proposal ? 'CX SP submitted' : 'Submitted'} ${when(plan.submitted_at)}` : undefined}
+      summary={proposal ? <Badge text={proposal.status === 'APPROVED' ? 'Dates approved'
+        : proposal.status === 'CHANGES_REQUESTED' ? 'Date changes requested' : 'Ready for date review'}
+        color={proposal.status === 'APPROVED' ? colors.ok : proposal.status === 'CHANGES_REQUESTED' ? colors.warn : colors.info} />
+        : onlyReplies ? undefined : <Badge text={!showCosts && availabilityReceived ? 'Availability received'
           : review?.decision === 'APPROVED' ? 'Approved' : review?.decision === 'CHANGES_REQUESTED' ? 'Changes requested'
             : version ? 'Ready for review' : availabilityReceived ? 'Availability received' : 'Awaiting submission'}
           color={review?.decision === 'APPROVED' || availabilityReceived ? colors.ok : colors.warn} />}>
       {canReview && !version ? <Muted>Availability, assigned crew, and the priced work plan will appear here when CX SP finalizes the submission.</Muted> : null}
       {plan ? (
-        <Row style={{ flexWrap: 'wrap', gap: space(2) }}>
+        <Row style={schedulingPlanStyles.tiles}>
           {[
-            [plan.mos_ready ? 'Material on Site Since' : 'Material / MOS Date', formatDate(plan.material_date)],
+            [plan.mos_ready ? 'Material on Site Since' : 'Expected MOS Date', formatDate(plan.material_date)],
             ['Material Status', plan.mos_ready ? 'On site' : 'Pending delivery'],
             ['Crew Available', formatDate(plan.crew_date)],
-            ['Equipment Available', formatDate(plan.crane_date)],
+            ['Equipment Available', formatDate(plan.crane_date) ?? (plan.equipment_method === 'CLIMB' ? 'Optional for climb' : null)],
           ].map(([label, value]) => (
-            <View key={label} style={{ minWidth: 150, padding: space(2.5), borderRadius: radius.md, backgroundColor: colors.surfaceAlt }}>
+            <View key={label} style={schedulingPlanStyles.tile}>
               <Muted>{label}</Muted>
               <Text style={requestStyles.itemTitle}>{value || '—'}</Text>
             </View>
@@ -586,8 +604,8 @@ function CrewConversationThread({ request, canReply, replacement = false, reload
   );
 }
 
-function CrewConversationCard({ site, role, reload }: {
-  site: SiteSchedule; role: 'ADMIN' | 'PROJECT_MANAGER' | 'CX_SP'; reload: (silent?: boolean) => Promise<void>;
+function CrewConversationCard({ site, role, unread, reload }: {
+  site: SiteSchedule; role: 'ADMIN' | 'PROJECT_MANAGER' | 'CX_SP'; unread?: boolean; reload: (silent?: boolean) => Promise<void>;
 }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -632,7 +650,8 @@ function CrewConversationCard({ site, role, reload }: {
 
   if (!requests.length && (isProvider || (!canSend && !documents.length))) return null;
   return (
-    <TimelineSection title={isProvider ? 'Crew Conversation with Project Manager' : 'Crew Information Requests'}>
+    <TimelineSection title={isProvider ? 'Crew Conversation with Project Manager' : 'Crew Information Requests'}
+      needsAttention={unread || (isProvider && requests.some((request) => !request.reply && !request.replies?.length))}>
       {canSend ? (
         <>
           <Muted>To CX Service Provider</Muted>
@@ -697,7 +716,8 @@ function WorkDatesCard({ site, role, workingDays, reload }: {
   };
 
   return (
-    <TimelineSection title={statusText}>
+    <TimelineSection title={statusText} defaultOpen={canPropose || canReview}
+      needsAttention={canPropose || (role === 'PROJECT_MANAGER' && proposal?.status === 'PENDING')}>
       {proposal?.start_date ? (
         <Muted>{proposal.work_end_date === proposal.start_date || !proposal.work_end_date
           ? formatDate(proposal.start_date) ?? '—'
@@ -707,7 +727,9 @@ function WorkDatesCard({ site, role, workingDays, reload }: {
       {proposal?.review_note ? <Banner kind={proposal.status === 'CHANGES_REQUESTED' ? 'warn' : 'info'}
         title="Project Manager feedback">{proposal.review_note}</Banner> : null}
       {role === 'SCOPER' && !site.work_dates_ready ? (
-        <Muted>Once materials and availability are confirmed and the work plan is finalized, choose the start date for PM review.</Muted>
+        <Muted>{site.cxsp_plan?.finalized && !site.cxsp_plan.mos_ready
+          ? 'Work dates open once CX SP confirms materials are on site.'
+          : 'Once materials and availability are confirmed and the work plan is finalized, choose the start date for PM review.'}</Muted>
       ) : null}
       {canPropose ? <>
         <Row style={{ flexWrap: 'wrap', gap: space(3) }}>
@@ -813,7 +835,7 @@ function SchedulingDocumentList({ documents, certificate, compact, returnedIds, 
   );
 }
 
-function RequirementRow({ requirement, divided = false }: { requirement: ReqItem; divided?: boolean }) {
+function RequirementRow({ requirement, details, divided = false }: { requirement: ReqItem; details?: string[]; divided?: boolean }) {
   return (
     <View style={[requestStyles.item, divided && requestStyles.itemDivider]}>
       <View style={requestStyles.itemHeading}>
@@ -821,13 +843,60 @@ function RequirementRow({ requirement, divided = false }: { requirement: ReqItem
         {requirement.complete ? <Badge text="Complete" color={colors.ok} />
           : <Badge text="Pending" color={colors.warn} icon="clock" />}
       </View>
-      <Muted style={requestStyles.itemDescription}>{requirement.description}</Muted>
+      {(details?.length ? details : [requirement.description]).map((detail) => (
+        <Muted key={detail} style={requestStyles.itemDescription}>{detail}</Muted>
+      ))}
     </View>
   );
 }
 
-function AvailabilityCard({ site, reload }: { site: SiteSchedule; reload: (silent?: boolean) => Promise<void> }) {
+function ProviderRequirementsCard({ site }: { site: SiteSchedule }) {
+  const requirements = site.requirements.filter((requirement) => requirement.responsible_role === 'CX_SP');
+  if (!requirements.length) return null;
+
+  const plan = site.cxsp_plan?.finalized ? site.cxsp_plan : null;
+  const materialDate = formatDate(plan?.material_date);
+  const crewDate = formatDate(plan?.crew_date);
+  const equipmentDate = formatDate(plan?.crane_date);
+  const crew = site.crew?.finalized ? site.crew.members : [];
+  const method = site.crew?.confirmed_access_method ?? plan?.equipment_method;
+  const details: Record<string, string[]> = {
+    MATERIAL_MOS: materialDate ? [plan?.mos_ready ? `On site since ${materialDate}` : `Pending delivery · Expected MOS ${materialDate}`] : [],
+    CREW_CAPACITY: crew.length ? [
+      crewDate ? `Crew available from ${crewDate}` : 'Awaiting the crew availability date from CX SP.',
+      `Approved roster · ${crew.map((member) => `${member.name} (${member.role})`).join(' · ')}`,
+    ] : [],
+    ACCESS_PERMITS: [
+      ...(method === 'CLIMB' ? ['Climb access confirmed. Equipment booking is optional.'] : []),
+      ...(equipmentDate ? [`Equipment available from ${equipmentDate}`] : []),
+    ],
+  };
+
+  return <TimelineSection title="CX Service Provider Requirements" defaultOpen>
+    <View style={requestStyles.list}>
+      {requirements.map((requirement, index) => (
+        <RequirementRow key={requirement.key} requirement={requirement} details={details[requirement.key]} divided={index > 0} />
+      ))}
+    </View>
+  </TimelineSection>;
+}
+
+const equipmentDateLabels: Record<string, string> = {
+  CLIMB_GIN_POLE: 'Gin Pole Available',
+  MANLIFT: 'Manlift Available',
+  STAIR_HOIST: 'Stair Hoist Available',
+};
+
+function AvailabilityCard({ site, unreadReminder, reload }: {
+  site: SiteSchedule; unreadReminder?: boolean; reload: (silent?: boolean) => Promise<void>;
+}) {
   const saved = site.cxsp_plan;
+  const handoff = site.crew_handoff;
+  const canSend = site.crew?.finalized === true;
+  const pendingApprovals = [
+    ...(!site.crew?.crew_approved ? ['crew'] : []),
+    ...(!handoff?.approved_budget ? ['budget'] : []),
+  ];
   const [mosReady, setMosReady] = useState<'YES' | 'NO'>(saved?.mos_ready ? 'YES' : 'NO');
   const [materialDate, setMaterialDate] = useState(formatDate(saved?.material_date) ?? '');
   const [crewDate, setCrewDate] = useState(formatDate(saved?.crew_date) ?? '');
@@ -835,19 +904,23 @@ function AvailabilityCard({ site, reload }: { site: SiteSchedule; reload: (silen
   const [notes, setNotes] = useState(saved?.notes ?? '');
   const [busy, setBusy] = useState<'draft' | 'final' | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
-  const method = site.crew_handoff?.offer?.access_method ?? site.crew?.confirmed_access_method ?? site.access_method;
+  const method = handoff?.offer?.access_method ?? site.crew?.confirmed_access_method ?? site.access_method;
   const needsEquipment = method !== 'CLIMB';
   const today = new Date();
-  const monthStart = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-01`;
-  const finalized = saved?.finalized && saved.mos_ready && saved.roster_version === site.crew_handoff?.revision;
+  const currentDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const monthStart = `${currentDate.slice(0, 7)}-01`;
+  const finalized = saved?.finalized && saved.roster_version === handoff?.revision;
   const isoMaterialDate = toIsoDate(materialDate);
   const isoCrewDate = toIsoDate(crewDate);
-  const isoEquipmentDate = needsEquipment ? toIsoDate(equipmentDate) : null;
+  const isoEquipmentDate = needsEquipment ? toIsoDate(equipmentDate) : saved?.crane_date ?? null;
   const invalidDates = (!isoMaterialDate && !!materialDate.trim()) || (!isoCrewDate && !!crewDate.trim())
     || (needsEquipment && !isoEquipmentDate && !!equipmentDate.trim());
+  const futureArrival = mosReady === 'YES' && !!isoMaterialDate && isoMaterialDate > currentDate;
   const changed = !saved || isoMaterialDate !== (saved.material_date ?? null) || isoCrewDate !== (saved.crew_date ?? null)
-    || (needsEquipment && isoEquipmentDate !== (saved.crane_date ?? null)) || notes.trim() !== (saved.notes ?? '')
+    || isoEquipmentDate !== (saved.crane_date ?? null) || notes.trim() !== (saved.notes ?? '')
     || (mosReady === 'YES') !== !!saved.mos_ready || saved.equipment_method !== method;
+  const readyToSend = canSend && !busy && !invalidDates && !futureArrival && !!isoMaterialDate && !!isoCrewDate
+    && (!needsEquipment || !!isoEquipmentDate) && (!finalized || changed);
 
   const save = async (final: boolean) => {
     setBusy(final ? 'final' : 'draft');
@@ -856,7 +929,7 @@ function AvailabilityCard({ site, reload }: { site: SiteSchedule; reload: (silen
       await api.post(`/scheduling/sites/${site.site_id}/plan`, {
         mos_ready: mosReady === 'YES', material_date: isoMaterialDate, crew_date: isoCrewDate,
         crane_date: isoEquipmentDate, notes: notes.trim() || null, finalized: final,
-        revision: site.crew_handoff?.revision,
+         revision: handoff?.revision,
       });
       await reload(true);
     } catch (e) {
@@ -867,39 +940,53 @@ function AvailabilityCard({ site, reload }: { site: SiteSchedule; reload: (silen
   };
 
   return (
-    <TimelineSection title="Propose work dates" summary={!finalized ? <Badge text="Availability not sent" color={colors.warn} /> : undefined}>
-      <View style={{ gap: space(1) }}>
-        <Text style={[requestStyles.itemTitle, { color: tint.info.fg }]}>Required materials</Text>
-        <View accessibilityRole="radiogroup" accessibilityLabel="Required materials"
-          style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space(1.5), paddingVertical: space(1) }}>
-          {([{ key: 'YES', label: 'On site' }, { key: 'NO', label: 'Pending delivery' }] as const).map(({ key, label }) => {
-            const selected = mosReady === key;
-            return (
-              <Pressable key={key} accessibilityRole="radio" accessibilityState={{ checked: selected, disabled: !!busy }}
-                disabled={!!busy} onPress={() => setMosReady(key)}
-                style={({ pressed }) => [s.chip, selected && s.chipOn, pressed && { opacity: 0.7 }]}>
-                {selected ? <Icon name="check" size={14} color={colors.accent} /> : null}
-                <Text style={[s.chipText, selected && { color: colors.accent }]}>{label}</Text>
-              </Pressable>
-            );
-          })}
+    <TimelineSection title="CX SP Scheduling Plan" defaultOpen
+      needsAttention={(canSend && !finalized) || unreadReminder || site.submission_review?.decision === 'CHANGES_REQUESTED'}
+      subtitle={finalized && saved.submitted_at ? `Submitted ${when(saved.submitted_at)}` : undefined}
+      summary={<Badge text={finalized ? (changed ? 'Changes not sent' : 'Availability sent') : saved ? 'Draft saved' : 'Availability not sent'}
+        color={finalized && !changed ? colors.ok : colors.warn} />}>
+      {!canSend ? <Muted>{handoff?.roster
+        ? `Waiting for PM ${pendingApprovals.join(' and ') || 'crew and budget'} approval. You can save the plan as a draft.`
+        : 'Submit the crew roster for PM review. You can save the plan as a draft now.'}</Muted> : null}
+      <Row style={schedulingPlanStyles.tiles}>
+        <View style={[schedulingPlanStyles.tile, schedulingPlanStyles.inputTile]}>
+          <CalendarDateInput label={mosReady === 'YES' ? 'Material on Site Since' : 'Expected MOS Date'}
+            value={materialDate} onChange={setMaterialDate} disabled={!!busy} />
+          {futureArrival ? <Muted>Enter today or an earlier date for materials already on site.</Muted> : null}
         </View>
-      </View>
-      <Row style={{ flexWrap: 'wrap', gap: space(3) }}>
-        <CalendarDateInput label="Actual Material Arrival Date" value={materialDate} onChange={setMaterialDate} minCalendarDate={monthStart} />
-        <CalendarDateInput label="Crew Available Date" value={crewDate} onChange={setCrewDate} minCalendarDate={monthStart} />
-        {needsEquipment ? <CalendarDateInput label="Equipment Available Date" value={equipmentDate} onChange={setEquipmentDate}
-          minCalendarDate={monthStart} /> : null}
+        <View style={[schedulingPlanStyles.tile, schedulingPlanStyles.inputTile]}>
+          <Text style={schedulingPlanStyles.fieldLabel}>Material Status</Text>
+          <View accessibilityRole="radiogroup" accessibilityLabel="Material Status" style={schedulingPlanStyles.statusOptions}>
+            {([{ key: 'YES', label: 'On site' }, { key: 'NO', label: 'Pending delivery' }] as const).map(({ key, label }) => {
+              const selected = mosReady === key;
+              return (
+                <Pressable key={key} accessibilityRole="radio" accessibilityState={{ checked: selected, disabled: !!busy }}
+                  disabled={!!busy} onPress={() => setMosReady(key)}
+                  style={({ pressed }) => [s.chip, selected && s.chipOn, pressed && { opacity: 0.7 }]}>
+                  {selected ? <Icon name="check" size={14} color={colors.accent} /> : null}
+                  <Text style={[s.chipText, selected && { color: colors.accent }]}>{label}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+        <View style={[schedulingPlanStyles.tile, schedulingPlanStyles.inputTile]}>
+          <CalendarDateInput label="Crew Available" value={crewDate} onChange={setCrewDate}
+            disabled={!!busy} minCalendarDate={monthStart} />
+        </View>
+        {needsEquipment ? <View style={[schedulingPlanStyles.tile, schedulingPlanStyles.inputTile]}>
+          <CalendarDateInput label={equipmentDateLabels[method] ?? 'Equipment Available'} value={equipmentDate} onChange={setEquipmentDate}
+            disabled={!!busy} minCalendarDate={monthStart} />
+        </View> : null}
       </Row>
       <TextInput style={[s.input, { minHeight: 64, textAlignVertical: 'top' }]} multiline value={notes} onChangeText={setNotes}
-        accessibilityLabel="Availability notes" placeholder="Availability notes (optional)" />
+        accessibilityLabel="Availability notes" placeholder="Availability notes (optional)" editable={!busy} />
       {error ? <ErrorView error={error} /> : null}
       <Row style={{ flexWrap: 'wrap', gap: space(2), justifyContent: 'flex-end' }}>
-        {!finalized ? <Button small kind="secondary" title={busy === 'draft' ? 'Saving…' : 'Save Draft'}
+        {!finalized ? <Button small kind="secondary" title={busy === 'draft' ? 'Saving…' : 'Save availability draft'}
           disabled={!!busy || invalidDates || !changed} onPress={() => save(false)} /> : null}
-        <Button small icon="send" title={busy === 'final' ? 'Sending…' : 'Send availability to Scoper'}
-          disabled={!!busy || mosReady !== 'YES' || !isoMaterialDate || !isoCrewDate || (needsEquipment && !isoEquipmentDate) || (!!finalized && !changed)}
-          onPress={() => save(true)} />
+        <Button small kind="primary" icon="send" title={busy === 'final' ? 'Sending…' : 'Send availability to Scoper'}
+          disabled={!readyToSend} style={readyToSend ? schedulingPlanStyles.sendReady : undefined} onPress={() => save(true)} />
       </Row>
     </TimelineSection>
   );
@@ -1281,8 +1368,16 @@ function CrewQualificationsCard({ site, canVerify, openOnLink, reload }: {
     || member.certificate_feedback)) return null;
   const verificationCount = <Badge text={`${verifiedCount} of ${certificateMembers.length} verified`}
     color={verifiedCount === certificateMembers.length ? colors.ok : colors.warn} />;
+  const requestedEvidence = new Set(requested?.received_member_ids ?? []);
+  const certificatesNeedAttention = provider
+    ? pendingMembers.some((member) => {
+      const status = member.certificate_feedback?.status;
+      return status ? status === 'CORRECTION_REQUESTED' || status === 'REPLACEMENT_REQUESTED' : !requestedEvidence.has(member.id);
+    })
+    : pendingMembers.some((member) => !receivedIds.has(member.id) && !requestedIds.has(member.id) && !member.certificate_feedback);
   return (
     <TimelineSection title={provider ? 'Crew Certificates' : 'Certificates'} openOnLink={openOnLink}
+      needsAttention={certificatesNeedAttention}
       subtitle={startDate ? `Rigging Class ${site.rigging_class} · Work window ${formatDate(startDate) ?? '—'}${endDate ? ` to ${formatDate(endDate) ?? '—'}` : ''}` : undefined}>
       {provider && requested ? <SegmentedTabs<CertificateTab> value={tab} onChange={setTab} tabs={[
         { key: 'upload', label: 'Upload certificates', icon: 'upload' },
@@ -1329,6 +1424,83 @@ const certificateStyles = StyleSheet.create({
   sendFooter: { gap: space(2), paddingTop: space(3), borderTopWidth: 1, borderTopColor: colors.border },
 });
 
+function ApprovedWorkDates({ decision, reviewNote }: { decision: AdminDecision; reviewNote?: string | null }) {
+  const [showHistory, setShowHistory] = useState(false);
+  const history = decision.weather_hold_history ?? [];
+  const endDate = formatDate(decision.work_end_date);
+  const notes = [decision.note, reviewNote].filter(Boolean).join('\n');
+  return (
+    <>
+      <Card padded={false} style={approvedDateStyles.card}>
+        <View style={approvedDateStyles.layout}>
+          <Row style={approvedDateStyles.heading}>
+            <IconBadge name="calendar" size={36} />
+            <Text accessibilityRole="header" style={s.title}>Approved work dates</Text>
+          </Row>
+          <View style={approvedDateStyles.dates}>
+            <View style={approvedDateStyles.dateTile}>
+              <Muted>Start date</Muted>
+              <Text style={approvedDateStyles.dateValue}>{formatDate(decision.start_date) ?? '—'}</Text>
+            </View>
+            {endDate ? <Pressable accessibilityRole="button" accessibilityLabel={`End date ${endDate}. View change history`}
+              onPress={() => setShowHistory(true)}
+              style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+                approvedDateStyles.dateTile, approvedDateStyles.historyTile,
+                hovered && approvedDateStyles.historyHovered, pressed && approvedDateStyles.historyPressed,
+              ]}>
+              <View>
+                <Muted>End date</Muted>
+                <Text style={approvedDateStyles.dateValue}>{endDate}</Text>
+              </View>
+              <Row style={approvedDateStyles.historyLink}>
+                <Icon name="clock" size={14} color={tint.info.fg} />
+                <Text style={approvedDateStyles.historyText}>History</Text>
+              </Row>
+            </Pressable> : (
+              <View style={approvedDateStyles.dateTile}>
+                <Muted>End date</Muted>
+                <Text style={approvedDateStyles.dateValue}>—</Text>
+              </View>
+            )}
+          </View>
+        </View>
+        {notes ? <View style={approvedDateStyles.notes}><Text style={s.body}>{notes}</Text></View> : null}
+      </Card>
+      <Dialog title="Work End Date History" open={showHistory} onClose={() => setShowHistory(false)}>
+        <Muted>{history.length ? `${history.length} approved date ${history.length === 1 ? 'change' : 'changes'}`
+          : 'The approved end date has not changed.'}</Muted>
+        {history.map((change) => <View key={change.work_date} style={certificateStyles.reviewCard}>
+          <Text style={requestStyles.itemTitle}>{`Weather hold · ${formatDate(change.work_date)}`}</Text>
+          <Text style={s.body}>{`${formatDate(change.previous_end_date)} → ${formatDate(change.work_end_date)}`}</Text>
+          <Text style={s.body}>{change.note}</Text>
+          <Muted>{`Approved by ${change.approved_by} · ${when(change.approved_at)}`}</Muted>
+        </View>)}
+      </Dialog>
+    </>
+  );
+}
+
+const approvedDateStyles = StyleSheet.create({
+  card: { marginBottom: 0 },
+  layout: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', padding: space(4), gap: space(4) },
+  heading: { flexBasis: 228, flexShrink: 1, gap: space(3) },
+  dates: { flexDirection: 'row', flexWrap: 'wrap', flexBasis: 360, flexGrow: 1, flexShrink: 1, gap: space(2) },
+  dateTile: {
+    flexBasis: 116, flexGrow: 1, minWidth: 0, gap: space(0.5), paddingHorizontal: space(3), paddingVertical: space(2),
+    borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surfaceAlt,
+  },
+  dateValue: { color: colors.text, fontSize: 18, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  historyTile: {
+    flexBasis: 166, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
+    gap: space(1), borderColor: tint.info.line, backgroundColor: tint.info.bg,
+  },
+  historyHovered: { borderColor: colors.accentLight },
+  historyPressed: { backgroundColor: tint.info.line },
+  historyLink: { gap: space(1) },
+  historyText: { color: tint.info.fg, fontSize: 13, fontWeight: '600' },
+  notes: { paddingHorizontal: space(4), paddingVertical: space(3), borderTopWidth: 1, borderTopColor: colors.border },
+});
+
 export default function SchedulingScreen() {
   const { user, can } = useAuth();
   const isSp = user?.role === 'CX_SP';
@@ -1345,15 +1517,39 @@ export default function SchedulingScreen() {
     pollMs: 15_000,
     keepPolling: (sites) => sites.length > 0,
   });
+  const inbox = useApi<TimelineNotice[]>(allowed && linkedSiteId
+    ? `/workflow/inbox?unread_only=true&site_id=${encodeURIComponent(linkedSiteId)}` : null, {
+    pollMs: 15_000,
+    keepPolling: () => true,
+  });
   const active = schedules.data?.find((schedule) => schedule.site_id === linkedSiteId);
+  const siteNotices = inbox.data ?? [];
+  const schedulingNotices = new Set(siteNotices.filter((notice) => notice.ENTITY_TYPE === 'SCHEDULING').map((notice) => notice.ENTITY_ID));
   const activeCrew = active?.crew;
+  const sentCrewPermits = active?.permits?.filter((document) => document.sent_at);
+  const documentedCrewCount = activeCrew?.finalized
+    ? activeCrew.members.filter((member) => crewMemberDocuments(member, sentCrewPermits).length > 0).length : undefined;
   const showSitePicker = !linkedSiteId || (schedules.data != null && !active);
   const siteSummary = sites.data?.find((site) => site.SITE_ID === active?.site_id);
   const handoff = active?.crew_handoff ?? {};
+  const unreadAvailability = !!active?.cxsp_plan?.version && !active.work_date_review
+    && schedulingNotices.has(`AVAILABILITY:${active.cxsp_plan.version}`);
+  const unreadCrewConversation = (active?.information_requests ?? []).some((request) =>
+    [...schedulingNotices].some((id) => id?.startsWith(`INFORMATION_REPLY:${request.id}:`)))
+    || (active?.conversation_documents ?? []).some((document) => schedulingNotices.has(`CONVERSATION_DOCUMENT:${document.document_id}`));
+  const certificatesNeedReview = !!(isPm && active && activeCrew?.finalized && activeCrew.members.some((member) => {
+    if (member.qualification) return false;
+    const status = member.certificate_feedback?.status;
+    if (status) return status === 'RESUBMITTED' || status === 'REPLACEMENT_PROPOSED';
+    return crewMemberDocuments(member, active.permits, handoff.roster).length > 0;
+  }));
+  const preparingRoster = isSp && ['RATE_OFFER', 'RATE_ACCEPTED', 'RATE_CHANGE_DECLINED'].includes(handoff.action ?? '');
+  const crewHandoffKey = preparingRoster ? handoff.offer?.id : handoff.revision;
   const timelineConversation = active ? (
     <TimelineConversation key={`${active.site_id}:${role}:${active.cx_sp ?? ''}:${conversation ?? ''}`}
       siteId={active.site_id} role={role} provider={active.cx_sp} initialThread={conversation}
-      messages={handoff.messages ?? []} replyTo={handoff.reply_to_message_id} reload={schedules.reload} />
+      messages={handoff.messages ?? []} replyTo={handoff.reply_to_message_id}
+      unread={siteNotices.some((notice) => notice.ENTITY_TYPE === 'SCHEDULING_CONVERSATION')} reload={schedules.reload} />
   ) : null;
   const openCertificates = certificates === '1';
   const certificateCard = active?.crew?.finalized && (isPm || isSp) ? (
@@ -1370,19 +1566,20 @@ export default function SchedulingScreen() {
   const finalizedWorkDays = active?.crew?.planned_work_days
     ?? (active?.crew?.finalized ? active.crew.work_plan?.days.length ?? null : null);
   const plannedWorkDays = finalizedWorkDays ?? workingDays;
-  const confirmedStart = active?.handoff_version && active.admin_decision?.handoff_version === active.handoff_version
-    ? active.admin_decision?.start_date ?? '' : '';
-  const confirmedWorkDays = active?.submission_review?.decision === 'APPROVED'
-    ? countWorkdays(parseCalendarDate(confirmedStart), parseCalendarDate(active.admin_decision?.work_end_date ?? ''))
+  const approvedDates = active?.admin_decision;
+  const confirmedStart = active?.handoff_version && approvedDates?.handoff_version === active.handoff_version
+    ? approvedDates?.start_date ?? '' : '';
+  const confirmedWindowDays = active?.submission_review?.decision === 'APPROVED'
+    ? countWorkdays(parseCalendarDate(confirmedStart), parseCalendarDate(approvedDates?.work_end_date ?? ''))
     : null;
+  const confirmedWorkDays = confirmedWindowDays == null ? null
+    : confirmedWindowDays - (approvedDates?.weather_hold_history?.length ?? 0);
   const holdDays = Math.ceil(active?.duration_breakdown?.sa_hold_days ?? 0);
   const estimatedWithHold = workingDays == null ? null : workingDays + holdDays;
   const sharedWorkingDays = confirmedWorkDays ?? finalizedWorkDays ?? estimatedWithHold;
   const ehsNotice = active?.ehs_alert === ROOFTOP_HOIST_NOTICE ? null : active?.ehs_alert;
-  const providerRequirements = active?.requirements.filter((requirement) => requirement.responsible_role === 'CX_SP') ?? [];
   const remainingScheduleChecks = active?.work_readiness_pending?.filter((check) => check !== 'Crew qualifications') ?? [];
-  const approvedDates = active?.admin_decision;
-  const approvedEnd = formatDate(approvedDates?.work_end_date);
+  const canViewProviderPlan = isAdmin || (isPm && (!handoff.scope || !!active?.work_date_review));
   const workDates = active && (role === 'SCOPER' || role === 'PROJECT_MANAGER') && !approvedDates?.start_date
     && active.work_date_review?.status !== 'APPROVED'
     && (active.work_date_review || (role === 'SCOPER' && active.cxsp_plan?.finalized)) ? (
@@ -1450,11 +1647,8 @@ export default function SchedulingScreen() {
             SITE_ID: active.site_id, SITE_NAME: active.site_name, STRUCTURE_TYPE: active.structure_type, HEIGHT_FT: active.height_ft,
           }} />
           {approvedDates?.start_date ? (
-            <Banner kind="info" title={`Approved Work Start Date: ${formatDate(approvedDates.start_date) ?? '—'}`}>
-              {[approvedDates.note, active.work_date_review?.status === 'APPROVED' ? active.work_date_review.review_note : null,
-                approvedEnd && approvedDates.work_end_date !== approvedDates.start_date ? `Work end date: ${approvedEnd}` : null]
-                .filter(Boolean).join('\n')}
-            </Banner>
+            <ApprovedWorkDates decision={approvedDates}
+              reviewNote={active.work_date_review?.status === 'APPROVED' ? active.work_date_review.review_note : null} />
           ) : null}
           <View style={{ flexDirection: 'row', gap: space(3), flexWrap: 'wrap', zIndex: Platform.OS === 'web' ? 2 : undefined }}>
             <Stat label="Maximum Crew on Site" value={active.crew?.peak_headcount == null ? 'Pending' : `${active.crew.peak_headcount} people`}
@@ -1462,6 +1656,11 @@ export default function SchedulingScreen() {
             <WorkingDaysStat days={sharedWorkingDays} />
             <Stat label="FBA gate" value={active.fba_ready ? 'Ready' : active.workflow_state || 'Pending'} icon="check-circle" color={active.fba_ready ? colors.ok : colors.warn} />
           </View>
+          <SiteWeather siteId={active.site_id}
+            startDate={approvedDates?.start_date ?? active.work_date_review?.start_date}
+            endDate={approvedDates?.work_end_date ?? active.work_date_review?.work_end_date}
+            canEditWindLimits={isPm}
+            weatherHoldDates={approvedDates?.weather_hold_history?.map((change) => change.work_date)} />
           {(role === 'SCOPER' || isAdmin) && active.crew ? (
             <CrewRequirementsCard crew={active.crew} crewPermits={isAdmin ? active.permits ?? [] : undefined} />
           ) : null}
@@ -1481,10 +1680,11 @@ export default function SchedulingScreen() {
               {`Current site state is ${active.workflow_state || 'ASSIGNED'}. Construction can be planned now, and executes once FBA is approved.`}
             </Banner>
           ) : null}
-          <CrewHandoffCard key={`${active.site_id}:${role}:${handoff.revision ?? ''}`} siteId={active.site_id}
+          <CrewHandoffCard key={`${active.site_id}:${role}:${crewHandoffKey ?? ''}`} siteId={active.site_id}
             role={role} handoff={handoff} hasProvider={!!active.cx_sp} crewPlan={active.crew} plannedCraneDays={active.crane_days}
+            documentedCrewCount={documentedCrewCount}
             workEnd={active.admin_decision?.work_end_date ?? active.work_date_review?.work_end_date}
-            openSubmittedRoster={isPm && openCertificates}
+            openSubmittedRoster={isPm && openCertificates} certificatesNeedReview={certificatesNeedReview}
             activities={phases.flatMap((phase) => Array.from({ length: phase.duration_days ?? 0 }, () => phase.title))}
             reload={schedules.reload} renderSubmittedRoster={isPm
               ? (roster) => <SubmittedCrewDocuments site={active} roster={roster} reload={schedules.reload} />
@@ -1503,24 +1703,17 @@ export default function SchedulingScreen() {
                 </View>
               </TimelineSection>
 
-              {providerRequirements.length ? (
-                <TimelineSection title="CX Service Provider Requirements">
-                  <Muted>Status updates as the provider submits availability and crew information.</Muted>
-                  <View style={requestStyles.list}>
-                    {providerRequirements.map((requirement, index) => (
-                      <RequirementRow key={requirement.key} requirement={requirement} divided={index > 0} />
-                    ))}
-                  </View>
-                </TimelineSection>
-              ) : null}
+              <ProviderRequirementsCard site={active} />
             </>
           ) : null}
           {role === 'SCOPER' && (active.cxsp_plan?.finalized || (active.cxsp_replies ?? []).length > 0) ? (
-            <ProviderSubmissionCard key={`submission:${active.site_id}`} site={active} canReview={false} reload={schedules.reload} />
+            <ProviderSubmissionCard key={`submission:${active.site_id}`} site={active} canReview={false}
+              needsAttention={unreadAvailability} reload={schedules.reload} />
           ) : null}
-          {(isAdmin || isPm) && (active.cxsp_plan || active.handoff_version || (active.cxsp_replies ?? []).length > 0) ? (
+          {(isAdmin || isPm) && ((canViewProviderPlan && (active.cxsp_plan || active.handoff_version)) || !!active.cxsp_replies?.length) ? (
             <ProviderSubmissionCard key={`submission:${active.site_id}:${active.handoff_version ?? ''}`} site={active}
-              canReview={isPm && !handoff.scope} showCosts showBudgetBreakdown={!isPm || !active.crew?.finalized} showCrewDocuments={isAdmin}
+              canReview={isPm && !handoff.scope} forwardedByScoper={isPm && !!active.work_date_review}
+              showCosts={canViewProviderPlan} showBudgetBreakdown={!isPm || !active.crew?.finalized} showCrewDocuments={isAdmin}
               reload={schedules.reload} />
           ) : null}
           {active.admin_decision && active.work_readiness_pending
@@ -1533,9 +1726,9 @@ export default function SchedulingScreen() {
 
           {isSp ? (
             <>
-              {handoff.roster && active.crew?.finalized && !active.admin_decision?.start_date ? <AvailabilityCard
-                key={`availability:${active.site_id}:${handoff.revision}:${active.cxsp_plan?.submitted_at ?? ''}`}
-                site={active} reload={schedules.reload} /> : null}
+              {handoff.rates_accepted && !handoff.rate_request && !active.admin_decision?.start_date ? <AvailabilityCard
+                key={`availability:${active.site_id}:${handoff.offer?.id}:${active.cxsp_plan?.submitted_at ?? ''}`}
+                site={active} unreadReminder={schedulingNotices.has(active.site_id)} reload={schedules.reload} /> : null}
               {active.submission_review?.decision === 'CHANGES_REQUESTED' ? (
                 <Banner kind="warn" title="Scheduling changes requested">{active.submission_review.note}</Banner>
               ) : null}
@@ -1543,7 +1736,8 @@ export default function SchedulingScreen() {
               <CrewConversationCard key={`information:${active.site_id}`} site={active} role="CX_SP" reload={schedules.reload} />
             </>
           ) : isAdmin || isPm ? (
-            <CrewConversationCard key={`information:${active.site_id}`} site={active} role={isPm ? 'PROJECT_MANAGER' : 'ADMIN'} reload={schedules.reload} />
+            <CrewConversationCard key={`information:${active.site_id}`} site={active} role={isPm ? 'PROJECT_MANAGER' : 'ADMIN'}
+              unread={unreadCrewConversation} reload={schedules.reload} />
           ) : null}
           {!conversation ? timelineConversation : null}
           {workDates}
@@ -1612,6 +1806,15 @@ const crewReviewStyles = StyleSheet.create({
     width: 92,
     textAlign: 'right',
   },
+});
+
+const schedulingPlanStyles = StyleSheet.create({
+  tiles: { flexWrap: 'wrap', alignItems: 'stretch', gap: space(2) },
+  tile: { minWidth: 150, padding: space(2.5), borderRadius: radius.md, backgroundColor: colors.surfaceAlt },
+  inputTile: { flexBasis: 230, flexGrow: 1, flexShrink: 1, gap: space(1) },
+  fieldLabel: { fontSize: 12.5, fontWeight: '600', color: colors.text },
+  statusOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: space(1) },
+  sendReady: { boxShadow: `0 0 0 3px ${tint.info.line}` },
 });
 
 const requestStyles = StyleSheet.create({
