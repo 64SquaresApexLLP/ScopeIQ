@@ -19,7 +19,7 @@ from scopeiq.common.audit import AuditTrail
 from scopeiq.common.errors import Conflict, DataAccessError, NotFound, PermissionDenied, ValidationError
 from scopeiq.config import get_settings
 from scopeiq.db.repository import Repository, now_iso
-from scopeiq.services import bom_revisions, crew_directory
+from scopeiq.services import bom_revisions, crew_directory, site_weather, weather_risk
 
 router = APIRouter(prefix="/scheduling", tags=["scheduling"])
 
@@ -36,6 +36,8 @@ ROLE_LABELS = {
 INTAKE_KEYS = ("MATERIAL_MOS", "CREW_CAPACITY", "ACCESS_PERMITS")
 QUALIFICATION_KEY = "CREW_QUALIFICATIONS"
 CERTIFICATES_SENT = "CREW_CERTIFICATES_SENT"
+DAILY_HOURS_ENTITY_TYPE = "SCHEDULING_DAILY_HOURS"
+WEATHER_HOLD_APPROVED = "WEATHER_HOLD_APPROVED"
 PERMIT_DOCUMENTS_KEY = "SITE_PERMIT_DOCUMENTS"
 CRANE_CREW_ROLES = {"Crane operator", "Signal persons", "Spotter"}
 REGULAR_WORKDAY_HOURS = 8
@@ -46,7 +48,8 @@ PlannedWorkdayHours = Annotated[float, Field(strict=True, ge=1, le=24, multiple_
 AccessMethod = Literal["CRANE", "CLIMB", "CLIMB_GIN_POLE", "MANLIFT", "STAIR_HOIST"]
 ConversationParticipant = Literal["PROJECT_MANAGER", "SCOPER", "CX_SP"]
 HANDOFF_ACTIONS = {"SCHEDULING_READY", "RATE_OFFER", "RATE_CHANGE_REQUEST", "RATE_CHANGE_DECLINED",
-                   "CREW_SUBMITTED", "CREW_RETURNED"}
+                   "RATE_ACCEPTED", "CREW_SUBMITTED", "CREW_RETURNED"}
+PROVIDER_RATE_ACTIONS = ("RATE_OFFER", "RATE_CHANGE_DECLINED", "RATE_ACCEPTED", "CREW_RETURNED")
 WORK_DATE_ACTIONS = {"WORK_DATES_PROPOSED", "WORK_DATES_CHANGES_REQUESTED", "WORK_DATES_APPROVED"}
 _handoff_lock = RLock()
 
@@ -104,6 +107,19 @@ class CrewPlanIn(BaseModel):
     crew_version: str | None = None
     work_plan: WorkPlanIn
     finalized: StrictBool = False
+    approval: Literal["CREW", "BUDGET", "BOTH"] | None = None
+
+
+class VerifiedWindLimit(BaseModel):
+    sustained_mph: float | None = Field(default=None, strict=True, gt=0, allow_inf_nan=False)
+    gust_mph: float | None = Field(default=None, strict=True, gt=0, allow_inf_nan=False)
+    source: str = Field(min_length=1, max_length=250)
+
+
+class WeatherWindLimitsIn(BaseModel):
+    crew_version: str
+    revision: str | None = None
+    limit: VerifiedWindLimit | None
 
 
 class ScopeHandoffIn(BaseModel):
@@ -139,6 +155,14 @@ class RateChangeIn(BaseModel):
 class HandoffReasonIn(BaseModel):
     revision: str
     reason: str = Field(min_length=1, max_length=500)
+
+
+class RateAcceptanceIn(BaseModel):
+    offer_id: str
+
+
+class OfferedBudgetApprovalIn(BaseModel):
+    offer_id: str
 
 
 class CrewSubmissionIn(BaseModel):
@@ -269,6 +293,10 @@ def _crew_handoff(site: dict, events: list[dict]) -> dict:
     current = [event for event in current if event is scope or event["AFTER_VALUE"].get("scope_id") == scope_id]
     offers = [event for event in current if event["ACTION"] == "RATE_OFFER"]
     offer = offers[0] if offers else None
+    rates_accepted = offer is not None and any(
+        event["ACTION"] in ("RATE_ACCEPTED", "CREW_SUBMITTED") and event["AFTER_VALUE"].get("offer_id") == offer["AUDIT_ID"]
+        for event in current
+    )
     latest = current[0]
     roster = None
     if latest["ACTION"] == "CREW_SUBMITTED":
@@ -277,6 +305,7 @@ def _crew_handoff(site: dict, events: list[dict]) -> dict:
             "scope": {key: package[key] for key in ("tasks", "estimated_work_days", "access_method", "roles", "crane_roles")
                       if key in package},
             "offer": {**offer["AFTER_VALUE"], "id": offer["AUDIT_ID"], "is_revised": len(offers) > 1} if offer else None,
+             "rates_accepted": rates_accepted,
             "rate_request": latest["AFTER_VALUE"] if latest["ACTION"] == "RATE_CHANGE_REQUEST" else None,
             "offer_messages": _offer_messages(current), "roster": roster}
 
@@ -285,6 +314,14 @@ def _active_crew_plan(crew: dict, handoff: dict) -> dict:
     if handoff and (not handoff["roster"] or crew.get("roster_version") != handoff["revision"]):
         return {}
     return crew
+
+
+def _approved_budget(crew: dict, handoff: dict) -> dict | None:
+    offer = handoff.get("offer")
+    if not crew.get("budget_approved") or not offer or crew.get("offer_id") != offer["id"]:
+        return None
+    plan = crew["work_plan"]
+    return {**plan, "days": [{key: value for key, value in day.items() if key != "phases"} for day in plan["days"]]}
 
 
 def _active_provider_plan(plan: dict, handoff: dict) -> dict:
@@ -352,6 +389,46 @@ def _require_handoff_revision(site: dict, revision: str, *actions: str) -> dict:
     return handoff
 
 
+def _next_workday(day: date) -> date:
+    try:
+        day += timedelta(days=1)
+        while day.weekday() >= 5:
+            day += timedelta(days=1)
+    except OverflowError as exc:
+        raise ValidationError("The work plan extends beyond the supported date range.") from exc
+    return day
+
+
+def _weather_hold_approvals(r: Repository, site_id: str | None = None) -> list[dict]:
+    filters = {"ENTITY_TYPE": DAILY_HOURS_ENTITY_TYPE, "ACTION": WEATHER_HOLD_APPROVED}
+    if site_id is not None:
+        filters["SITE_ID"] = site_id
+    return r.select("AUDIT.AUDIT_LOG", filters, order_by="EVENT_TS ASC")
+
+
+def _apply_weather_holds(decision: dict, approvals: list[dict]) -> dict:
+    version = decision.get("handoff_version")
+    if not version or not decision.get("work_end_date") or not approvals:
+        return decision
+    end = date.fromisoformat(decision["work_end_date"])
+    history = {}
+    for approval in approvals:
+        report = approval["AFTER_VALUE"]
+        day = report["work_date"]
+        if report["schedule_version"] != version or day in history:
+            continue
+        revised_end = _next_workday(end)
+        history[day] = {
+            "work_date": day, "note": report["weather_hold_note"],
+            "previous_end_date": end.isoformat(), "work_end_date": revised_end.isoformat(),
+            "approved_at": approval["EVENT_TS"], "approved_by": approval["ACTOR_USER_ID"],
+        }
+        end = revised_end
+    if not history:
+        return decision
+    return {**decision, "work_end_date": end.isoformat(), "weather_hold_history": list(reversed(history.values()))}
+
+
 def _saved_decision(r: Repository, site: dict) -> dict:
     sid = site["SITE_ID"]
     entries = r.select("AUDIT.AUDIT_LOG", {"ENTITY_TYPE": "SCHEDULING", "SITE_ID": sid,
@@ -364,7 +441,7 @@ def _saved_decision(r: Repository, site: dict) -> dict:
         version = _current_handoff(r, site)[2]
         if not version or decision.get("handoff_version") != version:
             return {}
-    return decision
+    return _apply_weather_holds(decision, _weather_hold_approvals(r, sid)) if decision.get("handoff_version") else decision
 
 
 def _qualification_start_date(r: Repository, site: dict, expected_date: str | None) -> str | None:
@@ -554,6 +631,7 @@ def _shared_certificate_uploads(r: Repository, site: dict) -> list[dict]:
 
 def _work_dates_ready(plan: dict, crew: dict, version: str | None, review: dict | None) -> bool:
     return bool(version and plan.get("mos_ready") is True and plan.get("material_date") and plan.get("crew_date")
+                and (plan.get("equipment_method") in (None, "CLIMB") or plan.get("crane_date"))
                 and (not crew.get("roster_version") or plan.get("roster_version") == crew["roster_version"])
                 and (review or {}).get("decision") == "APPROVED")
 
@@ -649,6 +727,7 @@ def _crew_summary(site: dict, suggested_method: str, saved: dict | None) -> dict
 
     return {"scope_run_id": site.get("LAST_RUN_ID"), "confirmed_access_method": confirmed_method, "dedicated_spotter": spotter,
             "lift_plan_reference": plan.get("lift_plan_reference"), "finalized": finalized,
+            "crew_approved": finalized or bool(plan.get("crew_approved")),
             "members": plan.get("members") or [], "version": plan.get("version"),
             "crew_count_change": plan.get("crew_count_change"), "work_plan": work_plan,
             "planned_work_days": len(work_plan["days"]) if finalized and work_plan else None,
@@ -661,7 +740,7 @@ def _compute_site_schedule(r, rf, site: dict, sent_requests: dict[str, dict], cx
                            cxsp_replies: list[dict] | None = None,
                            intake: dict | None = None, qualifications: list[dict] | None = None,
                            review: dict | None = None, offer: dict | None = None,
-                           certificate_requests: list[dict] | None = None) -> dict:
+                           certificate_requests: list[dict] | None = None, *, show_availability: bool = True) -> dict:
     sid = site["SITE_ID"]
     run_id = site.get("LAST_RUN_ID")
     sent_requests = {key: request for key, request in sent_requests.items() if _matches_scope(request, site, allow_legacy=True)}
@@ -807,7 +886,7 @@ def _compute_site_schedule(r, rf, site: dict, sent_requests: dict[str, dict], cx
     submission_review = _submission_review(site, handoff_version, review, admin_decision, crew_record)
     start_date = (admin_decision or {}).get("start_date")
     work_end_date = (admin_decision or {}).get("work_end_date")
-    availability = cxsp_plan or {}
+    availability = cxsp_plan if show_availability and cxsp_plan and cxsp_plan.get("finalized") else {}
     equipment_method = availability.get("equipment_method")
     completed = {
         "MATERIAL_MOS": bool(availability.get("material_date") and availability.get("mos_ready")),
@@ -883,7 +962,7 @@ def _compute_site_schedule(r, rf, site: dict, sent_requests: dict[str, dict], cx
         "duration_pending_reason": duration_pending_reason,
         "tasks": [{**task, "duration_days": days} for task, days in zip(tasks, phase_days, strict=True)],
         "requirements": requirements,
-        "cxsp_plan": cxsp_plan,
+        "cxsp_plan": cxsp_plan if show_availability else None,
         "scheduling_intake": intake,
         "handoff_version": handoff_version,
         "submission_review": submission_review,
@@ -931,6 +1010,9 @@ def list_schedules(user: dict = Depends(require("ADMIN", "SCOPER", "CX_SP", "PRO
     read_conversations = user["role"] in ("ADMIN", "CX_SP", "PROJECT_MANAGER")
     handoff_events: dict[str, list[dict]] = {}
     decision_by_site: dict[str, dict] = {}
+    weather_approvals_by_site: dict[str, list[dict]] = {}
+    for approval in _weather_hold_approvals(r):
+        weather_approvals_by_site.setdefault(approval["SITE_ID"], []).append(approval)
     replies_by_site: dict[str, list[dict]] = {}
     for a in audits:
         sid = a.get("SITE_ID")
@@ -982,17 +1064,26 @@ def list_schedules(user: dict = Depends(require("ADMIN", "SCOPER", "CX_SP", "PRO
                            if key in after},
                     }
     schedules = []
+    role = user["role"]
     for site in sites:
         sid = site["SITE_ID"]
         events = handoff_events.get(sid, [])
         handoff = _crew_handoff(site, events)
-        crew = _active_crew_plan(crew_by_site.get(sid, {}), handoff)
+        crew_record = crew_by_site.get(sid, {})
+        crew = _active_crew_plan(crew_record, handoff)
         plan = _active_provider_plan(plan_by_site.get(sid, {}), handoff) or None
+        if role == "SCOPER" and plan and not plan.get("finalized"):
+            plan = None
         decision = decision_by_site.get(sid)
+        show_availability = True
         if handoff:
             version = _handoff_version(plan or {}, crew)
             if not version or (decision or {}).get("handoff_version") != version:
                 decision = None
+            if role == "PROJECT_MANAGER":
+                show_availability = _work_date_review(events, site, version) is not None
+        if decision and sid in weather_approvals_by_site:
+            decision = _apply_weather_holds(decision, weather_approvals_by_site[sid])
         certificate_batches = certificate_batches_by_site.get(sid, [])
         sent_dates = _certificate_sent_dates(certificate_batches, site)
         permits = [{**permit, "sent_at": sent_dates.get(permit["document_id"])}
@@ -1005,7 +1096,7 @@ def list_schedules(user: dict = Depends(require("ADMIN", "SCOPER", "CX_SP", "PRO
                                           shared_permits, decision, crew,
                                           replies_by_site.get(sid, []), intake_by_site.get(sid),
                                           qualifications_by_site.get(sid, []), submission_reviews.get(sid), handoff.get("offer"),
-                                          certificate_requests)
+                                          certificate_requests, show_availability=show_availability)
         qualification_request = schedule["qualification_request"]
         if qualification_request:
             current_batch_documents = _certificate_sent_dates(
@@ -1014,9 +1105,10 @@ def list_schedules(user: dict = Depends(require("ADMIN", "SCOPER", "CX_SP", "PRO
             received = {permit["crew_member_id"] for permit in shared_permits if permit["document_id"] in current_batch_documents}
             qualification_request["received_member_ids"] = sorted(received.intersection(qualification_request["crew_member_ids"]))
         version = schedule["handoff_version"]
-        schedule["work_dates_ready"] = _work_dates_ready(plan or {}, crew, version, schedule["submission_review"])
+        schedule["work_dates_ready"] = show_availability and _work_dates_ready(plan or {}, crew, version, schedule["submission_review"])
         date_review = _work_date_review(events, site, version)
-        role = user["role"]
+        if (date_review or {}).get("status") == "APPROVED" and (decision or {}).get("weather_hold_history"):
+            date_review["work_end_date"] = decision["work_end_date"]
         if role == "CX_SP":
             schedule["permits"] = permits
         schedule["work_date_review"] = date_review if role != "CX_SP" or (date_review or {}).get("status") == "APPROVED" else None
@@ -1024,13 +1116,14 @@ def list_schedules(user: dict = Depends(require("ADMIN", "SCOPER", "CX_SP", "PRO
             schedule["crew_handoff"] = {"scope": handoff.get("scope"),
                                         "scope_preview": _planning_scope(schedule) if not handoff else None}
         else:
+            approved_budget = _approved_budget(crew_record, handoff)
             if role == "CX_SP":
                 handoff = {**handoff, "scope": None} if handoff.get("offer") else {}
             history = []
             if role == "ADMIN":
                 history = [_public_handoff_event(event) for event in reversed(events)
                            if event["ACTION"] != "PROJECT_MESSAGE"]
-            schedule["crew_handoff"] = {**handoff, "history": history}
+            schedule["crew_handoff"] = {**handoff, "history": history, "approved_budget": approved_budget}
         messages = _project_messages(events, site, role)
         schedule["crew_handoff"]["messages"] = messages
         schedule["crew_handoff"]["reply_to_message_id"] = _pending_admin_message(messages) if role != "ADMIN" else None
@@ -1073,6 +1166,74 @@ def list_schedules(user: dict = Depends(require("ADMIN", "SCOPER", "CX_SP", "PRO
     return schedules
 
 
+def _weather_wind_limits(r: Repository, site: dict, crew: dict) -> tuple[dict, str | None]:
+    if not crew.get("finalized") or not crew.get("version"):
+        return {}, None
+    rows = r.select("AUDIT.AUDIT_LOG", {"ENTITY_TYPE": "SCHEDULING", "SITE_ID": site["SITE_ID"],
+                                       "ACTION": "WEATHER_WIND_LIMITS"}, order_by="EVENT_TS DESC", limit=1)
+    if not rows:
+        return {}, None
+    record = rows[0]["AFTER_VALUE"] or {}
+    if not _matches_scope(record, site) or record.get("crew_version") != crew["version"]:
+        return {}, None
+    return record.get("limits") or {}, rows[0]["AUDIT_ID"]
+
+
+@router.get("/sites/{site_id}/weather")
+async def get_site_weather(site_id: str, user: dict = Depends(_require_role("ADMIN", "SCOPER", "CX_SP", "PROJECT_MANAGER"))):
+    site = check_site_scope(user, site_id.strip().upper())
+    weather = await site_weather.for_site(site)
+    r = repo()
+    _, crew, _ = _current_handoff(r, site)
+    crew = crew if crew.get("finalized") and _matches_scope(crew, site) else {}
+    if not weather["available"] and not crew:
+        return weather
+    limits, revision = _weather_wind_limits(r, site, crew)
+    decision = _saved_decision(r, site) if crew else {}
+    return {**weather, "review": {
+        "days": weather_risk.assess(weather, decision, crew, limits),
+        "crew_version": crew.get("version"), "limits_revision": revision,
+        "activities": weather_risk.wind_activities(crew), "limits": limits,
+    }}
+
+
+@router.post("/sites/{site_id}/weather/wind-limits/{activity}")
+@_serialize_handoff
+def save_weather_wind_limit(site_id: str, activity: Literal["climb", "crane"], body: WeatherWindLimitsIn,
+                            user: dict = Depends(_require_role("PROJECT_MANAGER"))):
+    site = check_site_scope(user, site_id.strip().upper())
+    r = repo()
+    _, crew, _ = _current_handoff(r, site)
+    if (not crew.get("finalized") or not _matches_scope(crew, site)
+            or crew.get("version") != body.crew_version or activity not in weather_risk.wind_activities(crew)):
+        raise Conflict("The active work plan changed. Reload Timeline before recording a limit.")
+    limits, revision = _weather_wind_limits(r, site, crew)
+    limit = None
+    if body.limit:
+        source = body.limit.source.strip()
+        if not source or (body.limit.sustained_mph is None and body.limit.gust_mph is None):
+            raise ValidationError("Enter an approved wind limit and its equipment manual or safety plan reference.")
+        limit = {**body.limit.model_dump(), "source": source}
+    if limits.get(activity) == limit:
+        return {"revision": revision}
+    if body.revision != revision:
+        raise Conflict("The verified wind limits changed. Reload Timeline before saving.")
+    updated = {**limits}
+    if limit is None:
+        updated.pop(activity, None)
+    else:
+        updated[activity] = limit
+    event = _record_handoff(site, "WEATHER_WIND_LIMITS", {"crew_version": body.crew_version, "limits": updated})
+    return {"revision": event["AUDIT_ID"]}
+
+
+@router.get("/sites/{site_id}/weather/history")
+async def get_site_weather_history(site_id: str, work_date: date,
+                                   user: dict = Depends(_require_role("ADMIN", "SCOPER", "CX_SP", "PROJECT_MANAGER"))):
+    site = check_site_scope(user, site_id.strip().upper())
+    return await site_weather.history_for_site(site, work_date)
+
+
 @router.post("/sites/{site_id}/ready")
 @_serialize_handoff
 def initialize_scheduling_intake(site_id: str, body: ScopeHandoffIn, user: dict = Depends(_require_role("SCOPER"))):
@@ -1106,7 +1267,7 @@ def send_rate_offer(site_id: str, body: RateOfferIn, user: dict = Depends(_requi
     site = check_site_scope(user, site_id.strip().upper())
     sid = site["SITE_ID"]
     handoff = _require_handoff_revision(site, body.revision, "SCHEDULING_READY", "RATE_OFFER", "RATE_CHANGE_REQUEST",
-                                        "RATE_CHANGE_DECLINED", "CREW_RETURNED")
+                                        "RATE_CHANGE_DECLINED", "RATE_ACCEPTED", "CREW_RETURNED")
     package = handoff["scope"]
     method = body.access_method or package["access_method"]
     uses_crane = method == "CRANE"
@@ -1117,23 +1278,42 @@ def send_rate_offer(site_id: str, body: RateOfferIn, user: dict = Depends(_requi
         raise ValidationError("Enter a headcount and daily rate for every requested crew role.")
     if uses_crane != (body.crane_rate_cents is not None):
         raise ValidationError("Enter a daily crane rate when the site uses crane access.")
+    if body.planned_workday_hours not in (None, REGULAR_WORKDAY_HOURS):
+        raise ValidationError("Crew rate offers use an 8-hour workday. Report overtime in Daily Crew Hours.")
     work_plan = None
     if body.work_days is not None:
-        previous_plan = (handoff.get("offer") or {}).get("work_plan") or {}
         draft = WorkPlanIn(days=body.work_days, role_rates_cents=body.role_rates_cents, crane_rate_cents=body.crane_rate_cents,
-                           planned_workday_hours=body.planned_workday_hours or previous_plan.get("planned_workday_hours"))
+                           planned_workday_hours=REGULAR_WORKDAY_HOURS)
         work_plan = _price_work_plan(draft, counts, uses_crane=uses_crane, finalized=True)
     elif package.get("estimated_work_days") or body.planned_workday_hours is not None:
         raise ValidationError("Complete the day-by-day work plan and estimated price before sending the offer.")
+    pay_terms = body.crew_pay_terms or CrewPayTerms(workday_hours=REGULAR_WORKDAY_HOURS, overtime_premium_percent=50)
     offer = _record_handoff(site, "RATE_OFFER", {
-        **body.model_dump(exclude={"revision", "work_days", "planned_workday_hours"}),
+        **body.model_dump(exclude={"revision", "work_days", "planned_workday_hours", "crew_pay_terms"}),
         "role_counts": {role: counts.get(role, 0) for role in sorted(allowed_roles)},
         "scope_id": handoff["scope_id"], "access_method": method, "note": body.note.strip(),
-        "work_plan": work_plan,
+        "work_plan": work_plan, "crew_pay_terms": pay_terms.model_dump(),
     })
     _notify_once(repo(), sid, f"RATE_OFFER:{offer['AUDIT_ID']}", "CX_SP",
-                 f"Project Manager sent a crew rate offer for {sid}. Review it and submit the crew in Timeline.")
+                 f"Project Manager sent a crew rate offer for {sid}. Review the rates in Timeline.")
     return {"status": "sent"}
+
+
+@router.post("/sites/{site_id}/accept-rates")
+@_serialize_handoff
+def accept_rates(site_id: str, body: RateAcceptanceIn, user: dict = Depends(_require_role("CX_SP"))):
+    site = check_site_scope(user, site_id.strip().upper())
+    sid = site["SITE_ID"]
+    r = repo()
+    handoff = _crew_handoff(site, _handoff_events(r, sid))
+    offer = handoff.get("offer")
+    if not offer or offer["id"] != body.offer_id or handoff["action"] not in PROVIDER_RATE_ACTIONS:
+        raise ValidationError("The crew rate offer changed or is unavailable. Refresh Timeline and try again.")
+    if not handoff["rates_accepted"]:
+        _record_handoff(site, "RATE_ACCEPTED", {"scope_id": handoff["scope_id"], "offer_id": offer["id"]})
+    _notify_once(r, sid, f"RATE_ACCEPTED:{offer['id']}", "PROJECT_MANAGER",
+                 f"CX SP accepted the rates for {sid}. The crew roster is pending.")
+    return {"status": "accepted"}
 
 
 @router.post("/sites/{site_id}/rate-change")
@@ -1141,7 +1321,7 @@ def send_rate_offer(site_id: str, body: RateOfferIn, user: dict = Depends(_requi
 def request_rate_change(site_id: str, body: RateChangeIn, user: dict = Depends(_require_role("CX_SP"))):
     site = check_site_scope(user, site_id.strip().upper())
     sid = site["SITE_ID"]
-    handoff = _require_handoff_revision(site, body.revision, "RATE_OFFER", "RATE_CHANGE_DECLINED", "CREW_RETURNED")
+    handoff = _require_handoff_revision(site, body.revision, *PROVIDER_RATE_ACTIONS)
     offer = handoff["offer"]
     reason = body.reason.strip()
     proposed = body.role_rates_cents
@@ -1215,7 +1395,9 @@ def submit_crew_with_documents(site_id: str, roster: str = Form(...), files: lis
 def _submit_crew(site_id: str, body: CrewSubmissionIn, user: dict, documents: list[tuple[int, UploadFile]] | None = None):
     site = check_site_scope(user, site_id.strip().upper())
     sid = site["SITE_ID"]
-    handoff = _require_handoff_revision(site, body.revision, "RATE_OFFER", "RATE_CHANGE_DECLINED", "CREW_RETURNED")
+    handoff = _require_handoff_revision(site, body.revision, *PROVIDER_RATE_ACTIONS)
+    if not handoff["rates_accepted"]:
+        raise ValidationError("Accept the crew rates before submitting the roster.")
     offer = handoff["offer"]
     members = [_submitted_crew_member(sid, entry, user) for entry in body.members]
     names = Counter(member["name"].casefold() for member in members)
@@ -1248,7 +1430,7 @@ def _submit_crew(site_id: str, body: CrewSubmissionIn, user: dict, documents: li
             path.unlink(missing_ok=True)
         raise
     _notify_once(repo(), sid, f"CREW_SUBMITTED:{event['AUDIT_ID']}", "PROJECT_MANAGER",
-                 f"CX SP accepted the rates and submitted the crew for {sid}. Review and finalize the work plan and budget.")
+                 f"CX SP submitted the crew for {sid}. Review the work plan and approve the crew in Timeline.")
     return {"status": "sent"}
 
 
@@ -1407,6 +1589,41 @@ def _price_work_plan(plan: WorkPlanIn, counts: dict[str, int], *, uses_crane: bo
     return {**plan.model_dump(), "planned_workday_hours": planned_hours, "days": days, "costs": costs}
 
 
+def _budget_pricing(plan: dict) -> tuple:
+    return (plan["role_rates_cents"], plan["crane_rate_cents"], plan["planned_workday_hours"],
+            [(day["crane"], day["staffing"]) for day in plan["days"]])
+
+
+@router.post("/sites/{site_id}/approve-offered-budget")
+@_serialize_handoff
+def approve_offered_budget(site_id: str, body: OfferedBudgetApprovalIn, user: dict = Depends(_require_role("PROJECT_MANAGER"))):
+    site = check_site_scope(user, site_id.strip().upper())
+    sid = site["SITE_ID"]
+    r = repo()
+    handoff = _crew_handoff(site, _handoff_events(r, sid))
+    offer = handoff.get("offer")
+    if not offer or offer["id"] != body.offer_id:
+        raise ValidationError("The rate offer changed. Refresh Timeline before approving the budget.")
+    if _approved_budget(_latest_scheduling_record(r, sid, "CREW_PLAN"), handoff) is not None:
+        return {"status": "approved"}
+    if handoff["roster"]:
+        raise ValidationError("Review the submitted crew's work plan before approving its budget.")
+    estimate = offer.get("work_plan") or {}
+    if not estimate.get("days"):
+        raise ValidationError("Complete the rate offer's estimate before approving its budget.")
+    try:
+        draft = WorkPlanIn.model_validate({**estimate, "role_rates_cents": offer["role_rates_cents"],
+                                           "crane_rate_cents": offer["crane_rate_cents"]})
+    except ModelValidationError as exc:
+        raise ValidationError("Revise the rate offer before approving its budget.") from exc
+    work_plan = _price_work_plan(draft, offer["role_counts"], uses_crane=offer["access_method"] == "CRANE", finalized=True)
+    if estimate.get("costs") and work_plan["costs"]["total_cents"] != estimate["costs"]["total_cents"]:
+        raise ValidationError("Revise the rate offer before approving its budget.")
+    _record_handoff(site, "CREW_PLAN", {"scope_id": handoff["scope_id"], "offer_id": offer["id"],
+                                      "budget_approved": True, "work_plan": work_plan})
+    return {"status": "approved"}
+
+
 @router.post("/sites/{site_id}/crew-plan")
 @_serialize_handoff
 def save_crew_plan(site_id: str, body: CrewPlanIn, user: dict = Depends(_require_role("PROJECT_MANAGER"))):
@@ -1414,7 +1631,9 @@ def save_crew_plan(site_id: str, body: CrewPlanIn, user: dict = Depends(_require
     sid = site["SITE_ID"]
     r = repo()
     handoff = _require_handoff_revision(site, body.roster_version, "CREW_SUBMITTED")
-    previous = _active_crew_plan(_latest_scheduling_record(r, sid, "CREW_PLAN"), handoff)
+    previous_record = _latest_scheduling_record(r, sid, "CREW_PLAN")
+    previous = _active_crew_plan(previous_record, handoff)
+    approved_budget = _approved_budget(previous_record, handoff)
     if previous.get("version") != body.crew_version:
         raise ValidationError("The work plan changed. Refresh Timeline before saving.")
     if previous.get("finalized"):
@@ -1428,18 +1647,23 @@ def save_crew_plan(site_id: str, body: CrewPlanIn, user: dict = Depends(_require
     if plan.role_rates_cents != rates or plan.crane_rate_cents != crane_rate:
         raise ValidationError("Use the crew rates that CX SP accepted for this offer.")
     if plan.planned_workday_hours is None:
-        previous_plan = previous.get("work_plan") or offer.get("work_plan") or {}
+        previous_plan = previous.get("work_plan") or approved_budget or offer.get("work_plan") or {}
         plan = plan.model_copy(update={"planned_workday_hours": previous_plan.get("planned_workday_hours")})
     members = [{**member, "id": _version([sid, handoff["scope_id"], member["role"],
                                         member.get("directory_member_id") or member["name"].casefold()])}
                for member in handoff["roster"]["members"]]
+    crew_approved = bool(previous.get("crew_approved")) or body.approval in ("CREW", "BOTH")
+    budget_approved = approved_budget is not None or body.approval in ("BUDGET", "BOTH")
+    work_plan = _price_work_plan(plan, counts, uses_crane=method == "CRANE",
+                                 finalized=body.finalized or budget_approved, members=members)
+    if approved_budget is not None and _budget_pricing(work_plan) != _budget_pricing(approved_budget):
+        raise ValidationError("Revise the rate offer to change approved hours, staffing or crane days.")
     crew = {
         **_scope_fields(site), "scope_id": handoff["scope_id"], "offer_id": offer["id"],
         "roster_version": body.roster_version, "access_method": method, "role_counts": counts,
         "dedicated_spotter": bool(counts.get("Spotter")) if method == "CRANE" else None,
-        "members": members, "finalized": body.finalized,
-        "work_plan": _price_work_plan(plan, counts, uses_crane=method == "CRANE",
-                                      finalized=body.finalized, members=members),
+        "members": members, "crew_approved": crew_approved, "budget_approved": budget_approved,
+        "finalized": body.finalized or (crew_approved and budget_approved), "work_plan": work_plan,
     }
     crew["version"] = _version(crew)
     if crew != previous:
@@ -1494,7 +1718,7 @@ def _validate_work_window(body: WorkDateProposalIn, plan: dict, crew: dict) -> s
     if work_end and work_end < planned_end:
         raise ValidationError(f"The work end date must allow for all planned workdays, through {planned_end:%d-%m-%Y}.")
     first_equipment_day = workday(next((index for index, day in enumerate(days) if day["crane"]), 0))
-    if plan.get("crane_date") and first_equipment_day.isoformat() < plan["crane_date"]:
+    if plan.get("equipment_method") != "CLIMB" and plan.get("crane_date") and first_equipment_day.isoformat() < plan["crane_date"]:
         raise ValidationError(f"Equipment must be available by its first planned workday ({first_equipment_day:%d-%m-%Y}).")
     return (work_end or planned_end).isoformat()
 
@@ -1523,7 +1747,8 @@ def propose_work_start_date(site_id: str, body: WorkDateProposalIn, user: dict =
         event = _record_handoff(site, "WORK_DATES_PROPOSED", payload)
         proposal_id = event["AUDIT_ID"]
     _notify_once(r, sid, f"WORK_DATES_PROPOSED:{proposal_id}", "PROJECT_MANAGER",
-                 f"Scoper proposed {payload['start_date']} as the work start date for {sid}. Review it in Timeline.")
+                 f"Scoper forwarded the CX SP scheduling plan for {sid} with a proposed start date of {payload['start_date']}. "
+                 "Review it in Timeline.")
     return {"status": "pending_review", "proposal_id": proposal_id, **payload}
 
 
@@ -1568,29 +1793,35 @@ def save_cxsp_plan(site_id: str, body: dict, user: dict = Depends(_require_role(
     sid = site_id.strip().upper()
     site = check_site_scope(user, sid)
     r = repo()
-    handoff = _require_handoff_revision(site, body.get("revision"), "CREW_SUBMITTED")
-    crew = _active_crew_plan(_latest_scheduling_record(r, sid, "CREW_PLAN"), handoff)
-    if not crew.get("finalized"):
-        raise Conflict("Wait for Project Manager to finalize the crew before entering availability for the Scoper.")
+    finalized = body.get("finalized") is True
+    allowed_actions = ("CREW_SUBMITTED",) if finalized else (*PROVIDER_RATE_ACTIONS, "CREW_SUBMITTED")
+    handoff = _require_handoff_revision(site, body.get("revision"), *allowed_actions)
+    if not handoff["rates_accepted"]:
+        raise ValidationError("Accept the crew rates before saving availability.")
+    if finalized:
+        crew = _active_crew_plan(_latest_scheduling_record(r, sid, "CREW_PLAN"), handoff)
+        if not crew.get("finalized"):
+            raise Conflict("Wait for the Project Manager to approve the crew and budget before sending availability to the Scoper.")
     offer = handoff["offer"]
     method = offer["access_method"]
     material_date = _date_input(body.get("material_date"), "material availability date")
     crew_date = _date_input(body.get("crew_date"), "crew availability date")
-    crane_date = _date_input(body.get("crane_date"), "equipment availability date") if method != "CLIMB" else None
+    crane_date = _date_input(body.get("crane_date"), "equipment availability date")
     mos_ready = body.get("mos_ready") is True
     notes = (body.get("notes") or "").strip() or None
-    finalized = body.get("finalized") is True
+    if finalized and not isinstance(body.get("mos_ready"), bool):
+        raise ValidationError("Choose On site or Pending delivery before sending availability to the Scoper.")
     if finalized and (not material_date or not crew_date or (method != "CLIMB" and not crane_date)):
-        raise ValidationError("Enter the actual material arrival date, crew availability and any equipment availability.")
-    if finalized and (not mos_ready or date.fromisoformat(material_date) > date.today()):
-        raise ValidationError("Confirm all required materials are already on site before sending availability to the Scoper.")
+        raise ValidationError("Enter the material on-site or expected delivery date, crew availability and any required equipment availability.")
+    if finalized and mos_ready and date.fromisoformat(material_date) > date.today():
+        raise ValidationError("The actual material arrival date must be today or earlier.")
     previous = _latest_scheduling_record(r, sid, "CXSP_PLAN")
     current = _active_provider_plan(previous, handoff)
     payload = {
         **_scope_fields(site),
         "scope_id": handoff["scope_id"],
         "offer_id": offer["id"],
-        "roster_version": handoff["revision"],
+        "roster_version": handoff["revision"] if handoff["roster"] else None,
         "finalized": finalized,
         "equipment_method": method,
         "mos_ready": mos_ready,
@@ -1609,9 +1840,9 @@ def save_cxsp_plan(site_id: str, body: dict, user: dict = Depends(_require_role(
         payload["version"] = _version([previous.get("version"), payload])
         _record_handoff(site, "CXSP_PLAN", payload)
     if finalized:
+        material_update = "Materials are on site." if mos_ready else "Material delivery is pending."
         _notify_once(r, sid, f"AVAILABILITY:{payload['version']}", "SCOPER",
-                     f"CX SP confirmed all materials on site and sent crew and equipment availability for {sid}. "
-                     "Propose the start date in Timeline once the work plan is finalized.")
+                     f"CX SP sent the scheduling plan for {sid}. {material_update} Review the dates in Timeline.")
     return {"status": "sent" if finalized else "saved", "site_id": sid, **payload}
 
 

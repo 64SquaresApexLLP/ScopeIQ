@@ -16,13 +16,13 @@ type ReportEntry = {
 };
 type DailyReport = {
   status: 'SUBMITTED' | 'CHANGES_REQUESTED' | 'APPROVED'; revision: string; entries: ReportEntry[];
-  labor_cents: number; review_note?: string;
+  labor_cents: number; review_note?: string; weather_hold_note?: string;
 };
-type Budget = { original_cents: number; approved_labor_cents: number; pending_labor_cents: number };
+type Budget = { original_cents: number; approved_labor_cents: number; pending_labor_cents: number; forecast_cents: number };
 type Workday = {
   available: true; work_date: string; start_date: string; latest_date: string; schedule_version: string;
-  can_enter: boolean; planned_hours: number; members: Member[]; report: DailyReport | null;
-  pending_dates: string[]; budget: Budget | null;
+  can_enter: boolean; can_mark_weather_hold?: boolean; planned_hours: number; members: Member[]; report: DailyReport | null;
+  pending_dates: string[]; changes_requested_dates?: string[]; budget: Budget | null;
 };
 type DailyHoursResponse = Workday | { available: false };
 
@@ -124,15 +124,19 @@ function DailyHoursDay({ path, day, role, reload }: { path: string; day: Workday
   const [returning, setReturning] = useState(false);
   const [reason, setReason] = useState('');
   const report = day.report;
+  const weatherHold = !!report?.weather_hold_note;
+  const [editingWeatherHold, setEditingWeatherHold] = useState(weatherHold);
+  const [weatherNote, setWeatherNote] = useState(report?.weather_hold_note ?? '');
   const canSubmit = role === 'CX_SP' && day.can_enter && (!report || report.status === 'CHANGES_REQUESTED');
   const canReview = role === 'PROJECT_MANAGER' && report?.status === 'SUBMITTED';
   const send = async (action: 'submit' | 'review', payload: object) => {
     setBusy(true);
     setError(null);
     try {
-      await api.post(`${path}/${day.work_date}/${action}`, {
+      const saved = await api.post<DailyReport>(`${path}/${day.work_date}/${action}`, {
         schedule_version: day.schedule_version, revision: report?.revision ?? null, ...payload,
       });
+      if (saved.status === 'APPROVED' && saved.weather_hold_note) mutateApi((url) => url === '/scheduling/sites');
       await reload();
       mutateApi('/workflow/inbox');
     } catch (e) {
@@ -147,14 +151,32 @@ function DailyHoursDay({ path, day, role, reload }: { path: string; day: Workday
   return <View style={styles.group}>
     <Row style={styles.wrap}>
       <Muted>{`Planned crew hours per workday · ${day.planned_hours}`}</Muted>
+      {weatherHold ? <Badge text="Weather Hold" color={colors.warn} /> : null}
       <Badge text={report ? reportLabels[report.status] : 'Not submitted'} color={report ? reportColors[report.status] : colors.neutral} />
     </Row>
     {report?.review_note ? <Text style={styles.label}>{`PM feedback · ${report.review_note}`}</Text> : null}
-    {canSubmit ? <CrewHoursEditor day={day} busy={busy} onSubmit={(entries) => send('submit', { entries })} />
-      : report ? <CrewHoursReport report={report} plannedHours={day.planned_hours} showCost />
+    {canSubmit ? <>
+      {day.can_mark_weather_hold ? <Row style={styles.wrap}>
+        <Button small kind="secondary" title={editingWeatherHold ? 'Enter crew hours' : 'Mark Weather Hold'}
+          disabled={busy} onPress={() => setEditingWeatherHold(!editingWeatherHold)} />
+      </Row> : null}
+      <View style={editingWeatherHold ? styles.hidden : undefined}>
+        <CrewHoursEditor day={day} busy={busy} onSubmit={(entries) => send('submit', { entries })} />
+      </View>
+      {editingWeatherHold ? <View style={styles.group}>
+        <TextInput accessibilityLabel="Weather hold note" placeholder="Explain why work was on hold for the full day"
+          style={s.input} multiline maxLength={400} value={weatherNote} onChangeText={setWeatherNote} editable={!busy} />
+        <Row>
+          <Button small icon="send" title="Send Weather Hold to Project Manager" disabled={busy || !weatherNote.trim()}
+            onPress={() => send('submit', { entries: [], weather_hold_note: weatherNote.trim() })} />
+        </Row>
+      </View> : null}
+    </> : report ? (weatherHold ? <Text style={s.body}>{report.weather_hold_note}</Text>
+      : <CrewHoursReport report={report} plannedHours={day.planned_hours} showCost />)
         : <Muted>The service provider has not submitted hours for this date.</Muted>}
     {canReview ? <>
-      {returning ? <TextInput accessibilityLabel="Reason for requesting changes" placeholder="Describe which hours to correct"
+      {returning ? <TextInput accessibilityLabel="Reason for requesting changes"
+        placeholder={weatherHold ? 'Describe what to correct about the weather hold' : 'Describe which hours to correct'}
         style={s.input} multiline maxLength={400} value={reason} onChangeText={setReason} editable={!busy} /> : null}
       <Row style={styles.wrap}>
         {returning ? <>
@@ -162,7 +184,8 @@ function DailyHoursDay({ path, day, role, reload }: { path: string; day: Workday
           <Button small title="Send change request" disabled={busy || !reason.trim()}
             onPress={() => send('review', { decision: 'CHANGES_REQUESTED', note: reason.trim() })} />
         </> : <>
-          <Button small title="Approve daily hours" disabled={busy} onPress={() => send('review', { decision: 'APPROVED' })} />
+          <Button small title={weatherHold ? 'Approve Weather Hold' : 'Approve daily hours'}
+            disabled={busy} onPress={() => send('review', { decision: 'APPROVED' })} />
           <Button small kind="secondary" title="Request changes" disabled={busy} onPress={() => setReturning(true)} />
         </>}
       </Row>
@@ -178,21 +201,27 @@ export function DailyCrewHours({ siteId, role }: { siteId: string; role: DailyHo
     pollMs: 15_000, keepPolling: () => true,
   });
   const day = result.data?.available ? result.data : null;
+  const budget = day?.budget;
   const approvedDayCost = day?.report?.status === 'APPROVED' ? day.report.labor_cents : 0;
+  const needsAttention = role === 'PROJECT_MANAGER' ? !!day?.pending_dates.length
+    : role === 'CX_SP' && (!!day?.changes_requested_dates?.length || day?.report?.status === 'CHANGES_REQUESTED');
 
-  return <TimelineSection title="Daily Crew Hours">
+  return <TimelineSection title="Daily Crew Hours" needsAttention={needsAttention}>
     {result.error ? <ErrorView error={result.error} onRetry={result.reload} /> : null}
     {!result.data && !result.error ? <Loading rows={2} /> : null}
     {result.data?.available === false ? <Muted>Daily crew hours open after work dates are approved and the crew plan is finalized.</Muted> : null}
     {day ? <>
-      {day.budget ? <>
+      {budget ? <>
         <Row style={styles.wrap}>
-          <Stat label="Original budget" value={formatCost(day.budget.original_cents)} />
+          <Stat label="Original budget" value={formatCost(budget.original_cents)} />
           <Stat label="Approved Crew Cost" value={formatCost(approvedDayCost)} />
-          <Stat label="Pending crew cost" value={formatCost(day.budget.pending_labor_cents)} />
-          <Stat label="Actual Crew Cost So Far" value={formatCost(day.budget.approved_labor_cents)} />
+          <Stat label="Pending crew cost" value={formatCost(budget.pending_labor_cents)} />
+          <Stat label="Actual Crew Cost So Far" value={formatCost(budget.approved_labor_cents)} />
+          <Stat label="Remaining budget" value={formatCost(budget.original_cents - budget.approved_labor_cents)} />
+          <Stat label="Forecast final cost" value={formatCost(budget.forecast_cents)} />
         </Row>
         <Muted>{`Approved Crew Cost is for ${formatDate(day.work_date)}. Actual Crew Cost So Far includes all approved days.`}</Muted>
+        <Muted>Remaining budget deducts approved crew costs. The forecast includes approved crew costs, planned crew costs for other days, and any planned crane rental.</Muted>
       </> : null}
       <Row style={styles.wrap}>
         <Button small kind="secondary" title="Previous day" disabled={day.work_date <= day.start_date}
@@ -214,6 +243,7 @@ export function DailyCrewHours({ siteId, role }: { siteId: string; role: DailyHo
 
 const styles = StyleSheet.create({
   group: { gap: space(3) },
+  hidden: { display: 'none' },
   label: { color: colors.text, fontSize: 14, fontWeight: '600' },
   member: { gap: space(2), borderColor: colors.border, borderWidth: 1, borderRadius: radius.md, padding: space(3) },
   name: { flex: 1, minWidth: 140 },

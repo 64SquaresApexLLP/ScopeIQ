@@ -116,8 +116,12 @@ def history(entity: str, entity_id: str, user: dict = Depends(scoping_only)):
 
 
 @router.get("/inbox")
-def inbox(unread_only: bool = True, limit: int = 100, user: dict = Depends(current_user)):
-    return my_notifications(user, unread_only)[:limit]
+def inbox(unread_only: bool = True, limit: int = 100, site_id: str | None = None, user: dict = Depends(current_user)):
+    notifications = my_notifications(user, unread_only)
+    if site_id is not None:
+        sid = site_id.strip().upper()
+        notifications = [notice for notice in notifications if notice.get("SITE_ID") == sid]
+    return notifications[:limit]
 
 
 @router.post("/inbox/{notification_id}/read")
