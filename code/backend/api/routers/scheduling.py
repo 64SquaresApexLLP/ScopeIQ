@@ -1604,6 +1604,8 @@ def approve_offered_budget(site_id: str, body: OfferedBudgetApprovalIn, user: di
     offer = handoff.get("offer")
     if not offer or offer["id"] != body.offer_id:
         raise ValidationError("The rate offer changed. Refresh Timeline before approving the budget.")
+    if not handoff["rates_accepted"] or handoff["rate_request"]:
+        raise ValidationError("CX SP must accept the current rate offer before you can approve the budget.")
     if _approved_budget(_latest_scheduling_record(r, sid, "CREW_PLAN"), handoff) is not None:
         return {"status": "approved"}
     if handoff["roster"]:

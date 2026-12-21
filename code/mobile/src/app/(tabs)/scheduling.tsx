@@ -457,6 +457,7 @@ function ProviderSubmissionCard({ site, canReview, forwardedByScoper = false, sh
   return <>
     <TimelineSection title={proposal ? 'Scheduling Plan from Scoper' : canReview ? 'CX SP Submission Review'
         : onlyReplies ? 'CX SP replies' : 'CX SP Scheduling Plan'}
+      alwaysOpen={!proposal && !canReview && !onlyReplies}
       needsAttention={needsAttention || (canReview && !!version && !review)}
       subtitle={plan?.submitted_at ? `${proposal ? 'CX SP submitted' : 'Submitted'} ${when(plan.submitted_at)}` : undefined}
       summary={proposal ? <Badge text={proposal.status === 'APPROVED' ? 'Dates approved'
@@ -1444,10 +1445,7 @@ function ApprovedWorkDates({ decision, reviewNote }: { decision: AdminDecision; 
             </View>
             {endDate ? <Pressable accessibilityRole="button" accessibilityLabel={`End date ${endDate}. View change history`}
               onPress={() => setShowHistory(true)}
-              style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
-                approvedDateStyles.dateTile, approvedDateStyles.historyTile,
-                hovered && approvedDateStyles.historyHovered, pressed && approvedDateStyles.historyPressed,
-              ]}>
+              style={[approvedDateStyles.dateTile, approvedDateStyles.historyTile]}>
               <View>
                 <Muted>End date</Muted>
                 <Text style={approvedDateStyles.dateValue}>{endDate}</Text>
@@ -1492,10 +1490,8 @@ const approvedDateStyles = StyleSheet.create({
   dateValue: { color: colors.text, fontSize: 18, fontWeight: '700', fontVariant: ['tabular-nums'] },
   historyTile: {
     flexBasis: 166, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
-    gap: space(1), borderColor: tint.info.line, backgroundColor: tint.info.bg,
+    gap: space(1),
   },
-  historyHovered: { borderColor: colors.accentLight },
-  historyPressed: { backgroundColor: tint.info.line },
   historyLink: { gap: space(1) },
   historyText: { color: tint.info.fg, fontSize: 13, fontWeight: '600' },
   notes: { paddingHorizontal: space(4), paddingVertical: space(3), borderTopWidth: 1, borderTopColor: colors.border },
