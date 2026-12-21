@@ -539,7 +539,7 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
       </Row> : null}
       {pm && offer && handoff.action === 'RATE_OFFER' && !editingOffer ? (
         <Banner kind="info" title={offer.is_revised ? 'Revised offer sent to CX SP' : 'Offer sent to CX SP'}>
-          Waiting for CX SP to review the rates.
+          Waiting for CX SP to review and accept the rates.
         </Banner>
       ) : null}
       {handoff.rates_accepted && !roster && !request && !editingOffer ? <Banner kind="ok" title="Rates accepted">
@@ -558,7 +558,7 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
       {crewFinalized || showSentOffer ? <>
         {displayedDays ? <Muted>{`${crewFinalized || approvedBudget ? 'Working days' : 'Offered working days'} · ${displayedDays}`}</Muted> : null}
         {displayedPlan?.planned_workday_hours != null ? <Muted>{`Planned crew hours per workday · ${displayedPlan.planned_workday_hours}`}</Muted> : null}
-        {displayedCosts ? <TimelineSection title="Budget breakdown">
+        {displayedCosts ? <TimelineSection title="Budget breakdown" defaultOpen={provider && handoff.action === 'RATE_OFFER'}>
           <CostBreakdown costs={displayedCosts} craneRate={displayedPlan?.crane_rate_cents ?? null}
             days={displayedPlan?.days} roleCounts={offer?.role_counts} finalized={crewFinalized}
             totalLabel={approvedBudget && !crewFinalized ? 'Approved budget' : undefined} />
@@ -573,7 +573,7 @@ export function CrewHandoffCard({ siteId, role, handoff, hasProvider, crewPlan, 
           : <RatesSummary rates={request.role_rates_cents} crane={requestedCraneRate} />}
       </View> : null}
       {offer && pmCanOffer && !request && handoff.action !== 'CREW_RETURNED' ? <Row style={offerStyles.offerActions}>
-        {!approvedBudget && !editingOffer && displayedCosts ? <Button small icon="check-circle" title="Approve budget"
+        {handoff.rates_accepted && !approvedBudget && !editingOffer && displayedCosts ? <Button small icon="check-circle" title="Approve budget"
           disabled={busy} onPress={() => send('approve-offered-budget', { offer_id: offer.id })} /> : null}
         <Button small kind="secondary" title={editingOffer ? 'Hide offer editor' : 'Revise offer'} disabled={busy}
           onPress={() => setEditingOffer((open) => !open)} />

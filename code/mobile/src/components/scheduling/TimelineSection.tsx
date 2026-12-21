@@ -5,30 +5,34 @@ import { colors, radius, space, tint } from '../theme';
 import { Card, Icon, Muted, s } from '../ui';
 
 export function TimelineSection({ title, subtitle, summary, defaultOpen = false, openOnLink = false,
-  needsAttention = false, bodyStyle, children }: {
-  title: string; subtitle?: string; summary?: React.ReactNode; defaultOpen?: boolean; openOnLink?: boolean;
+  alwaysOpen = false, needsAttention = false, bodyStyle, children }: {
+  title: string; subtitle?: string; summary?: React.ReactNode; defaultOpen?: boolean; openOnLink?: boolean; alwaysOpen?: boolean;
   needsAttention?: boolean; bodyStyle?: ViewStyle; children: React.ReactNode;
 }) {
   const [panel, setPanel] = useState({ open: defaultOpen || openOnLink, openOnLink });
   const open = panel.open || (openOnLink && !panel.openOnLink);
   if (panel.openOnLink !== openOnLink) setPanel({ open, openOnLink });
+  const expanded = alwaysOpen || open;
+  const headerStyle = [styles.header, needsAttention && styles.attentionHeader, expanded && styles.openHeader];
+  const heading = <>
+    <View style={styles.heading}>
+      <Text style={[s.title, needsAttention ? styles.attentionTitle : styles.title]}>{title}</Text>
+      {subtitle ? <Muted>{subtitle}</Muted> : null}
+    </View>
+    {summary}
+  </>;
 
   return <Card padded={false} style={styles.card}>
-    <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }}
-      accessibilityHint={needsAttention ? 'Needs your attention' : undefined}
-      onPress={() => setPanel({ open: !open, openOnLink })}
-      style={({ pressed }) => [
-        styles.header, needsAttention && styles.attentionHeader, open && styles.openHeader,
-        pressed && (needsAttention ? styles.attentionPressed : styles.pressed),
-      ]}>
-      <View style={styles.heading}>
-        <Text style={[s.title, needsAttention ? styles.attentionTitle : styles.title]}>{title}</Text>
-        {subtitle ? <Muted>{subtitle}</Muted> : null}
-      </View>
-      {summary}
-      <Icon name={open ? 'chevron-up' : 'chevron-down'} size={18} color={needsAttention ? tint.warn.fg : colors.accent} />
-    </Pressable>
-    <View style={[styles.body, bodyStyle, !open && styles.hidden]}>{children}</View>
+    {alwaysOpen ? <View style={headerStyle}>{heading}</View> : (
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }}
+        accessibilityHint={needsAttention ? 'Needs your attention' : undefined}
+        onPress={() => setPanel({ open: !open, openOnLink })}
+        style={({ pressed }) => [...headerStyle, pressed && (needsAttention ? styles.attentionPressed : styles.pressed)]}>
+        {heading}
+        <Icon name={open ? 'chevron-up' : 'chevron-down'} size={18} color={needsAttention ? tint.warn.fg : colors.accent} />
+      </Pressable>
+    )}
+    <View style={[styles.body, bodyStyle, !expanded && styles.hidden]}>{children}</View>
   </Card>;
 }
 

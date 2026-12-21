@@ -381,15 +381,20 @@ def test_cxsp_can_accept_rates_and_submit_crew_later(schedule_client):
     assert handoff(client)["roster"]["offer_id"] == revised_offer_id
 
 
-def test_pm_can_approve_budget_before_crew_is_submitted(schedule_client):
+def test_pm_can_approve_budget_after_rate_acceptance_and_before_crew_is_submitted(schedule_client):
     client, repository = schedule_client
     pm, cxsp = auth("PROJECT_MANAGER"), auth("CX_SP", PROVIDER)
     first_offer = send_offer(client)
     budget_path = f"{SITE_PATH}/approve-offered-budget"
     assert client.post(budget_path, headers=cxsp, json={"offer_id": first_offer}).status_code == 403
+    waiting = client.post(budget_path, headers=pm, json={"offer_id": first_offer})
+    assert waiting.status_code == 400
+    assert waiting.json()["error"]["message"] == "CX SP must accept the current rate offer before you can approve the budget."
+    assert handoff(client)["approved_budget"] is None
     old_offer = repository.select("AUDIT.AUDIT_LOG", {"AUDIT_ID": first_offer})[0]["AFTER_VALUE"]
     old_offer["work_plan"].pop("costs")
     repository.update("AUDIT.AUDIT_LOG", {"AFTER_VALUE": old_offer}, {"AUDIT_ID": first_offer})
+    accept_offer(client)
     assert client.post(budget_path, headers=pm, json={"offer_id": first_offer}).status_code == 200
     assert handoff(client)["approved_budget"]["costs"]["total_cents"] == 25000
     assert not schedule(client, "PROJECT_MANAGER")["crew"]["crew_approved"]
@@ -397,6 +402,7 @@ def test_pm_can_approve_budget_before_crew_is_submitted(schedule_client):
     revised_offer = send_offer(client, rates=CLIMB_WORK_PLAN["role_rates_cents"] | {"Site Supervisor": 16000})
     assert handoff(client)["approved_budget"] is None
     assert client.post(budget_path, headers=pm, json={"offer_id": first_offer}).status_code == 400
+    assert client.post(budget_path, headers=pm, json={"offer_id": revised_offer}).status_code == 400
     accept_offer(client)
     assert client.post(budget_path, headers=pm, json={"offer_id": revised_offer}).status_code == 200
     budget = handoff(client)["approved_budget"]
@@ -528,6 +534,8 @@ def test_rate_negotiation_requires_fresh_provider_acceptance(schedule_client):
     pending = handoff(client)
     assert pending["offer"]["role_rates_cents"] == offered_rates
     assert pending["rate_request"]["role_rates_cents"] == changed_rates
+    assert client.post(f"{SITE_PATH}/approve-offered-budget", headers=pm,
+                       json={"offer_id": original_revision}).status_code == 400
     received = pending["offer_messages"][-1]
     assert (received["id"], received["role"], received["message"]) == (pending["revision"], "CX_SP", change["reason"])
     assert schedule(client, "CX_SP")["crew_handoff"]["offer_messages"] == pending["offer_messages"]
