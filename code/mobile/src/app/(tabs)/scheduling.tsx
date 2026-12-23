@@ -87,6 +87,8 @@ interface WorkDateReview {
   review_note?: string | null;
 }
 
+type WorkDatePreview = { formKey: string; start_date: string; work_end_date: string };
+
 const ACCESS_METHODS = ['CRANE', 'CLIMB', 'CLIMB_GIN_POLE', 'MANLIFT', 'STAIR_HOIST'] as const;
 type AccessMethod = typeof ACCESS_METHODS[number];
 interface CxspReply {
@@ -267,7 +269,7 @@ function useWebDisclosureDismiss(open: boolean, close: () => void, trigger: Reac
   }, [close, open, panel, trigger]);
 }
 
-function WorkingDaysStat({ days }: { days: number | null }) {
+function WorkingDaysStat({ days, hasWorkDates }: { days: number | null; hasWorkDates: boolean }) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [pinned, setPinned] = useState(false);
@@ -282,16 +284,17 @@ function WorkingDaysStat({ days }: { days: number | null }) {
   useWebDisclosureDismiss(open, close, trigger);
 
   const value = days == null ? 'Pending' : formatDays(days);
+  const title = hasWorkDates ? 'Working days' : 'Estimated Duration';
   const note = 'The schedule may be extended depending on weather conditions.';
 
   return (
     <>
-      <Pressable ref={trigger} accessibilityRole="button" accessibilityLabel={`Working days, ${value}`}
+      <Pressable ref={trigger} accessibilityRole="button" accessibilityLabel={`${title}, ${value}`}
         accessibilityState={{ expanded: open }}
         style={{ position: 'relative', flexDirection: 'row', flexBasis: 150, flexGrow: 1, zIndex: isWeb && open ? 1 : undefined }}
         onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
         onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onPress={() => setPinned(true)}>
-        <Stat label="Working days" value={value} icon="calendar" color={days == null ? colors.warn : colors.accent} />
+        <Stat label={title} value={value} icon="calendar" color={days == null ? colors.warn : colors.accent} />
         {isWeb && open ? (
           <View style={{ position: 'absolute', top: '100%', left: 0, right: 0, borderRadius: radius.md,
             backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, padding: space(2.5) }}
@@ -300,7 +303,7 @@ function WorkingDaysStat({ days }: { days: number | null }) {
           </View>
         ) : null}
       </Pressable>
-      {!isWeb && open ? <Dialog open onClose={close} title="Working days" width={380}><Muted>{note}</Muted></Dialog> : null}
+      {!isWeb && open ? <Dialog open onClose={close} title={title} width={380}><Muted>{note}</Muted></Dialog> : null}
     </>
   );
 }
@@ -681,8 +684,9 @@ function CrewConversationCard({ site, role, unread, reload }: {
   );
 }
 
-function WorkDatesCard({ site, role, workingDays, reload }: {
+function WorkDatesCard({ site, role, workingDays, formKey, onWeatherPreview, reload }: {
   site: SiteSchedule; role: 'SCOPER' | 'PROJECT_MANAGER'; workingDays: number | null;
+  formKey: string; onWeatherPreview: (preview: WorkDatePreview | null) => void;
   reload: (silent?: boolean) => Promise<void>;
 }) {
   const proposal = site.work_date_review;
@@ -697,9 +701,21 @@ function WorkDatesCard({ site, role, workingDays, reload }: {
   const isoStart = toIsoDate(startDate);
   const selectedStart = parseCalendarDate(isoStart ?? '');
   const weekendStart = selectedStart != null && isWeekend(selectedStart);
-  const workEndDate = endDateOverride ?? formatDate(estimatedWorkEndDate(selectedStart, workingDays)) ?? '';
+  const estimatedEnd = estimatedWorkEndDate(selectedStart, workingDays);
+  const workEndDate = endDateOverride ?? formatDate(estimatedEnd) ?? '';
   const isoEnd = toIsoDate(workEndDate);
   const canSendDate = !!selectedStart && !weekendStart && !!site.handoff_version && (!workEndDate.trim() || !!isoEnd);
+  const previewEnd = isoEnd ?? (estimatedEnd || isoStart);
+  const previewStart = canPropose && canSendDate && isoStart && previewEnd
+    && previewEnd >= (estimatedEnd || isoStart)
+    && [site.cxsp_plan?.material_date, site.cxsp_plan?.crew_date].every((date) => !date || isoStart >= date)
+    && (proposal?.status !== 'CHANGES_REQUESTED' || proposal.start_date !== isoStart || proposal.work_end_date !== previewEnd)
+    ? isoStart : null;
+  useEffect(() => {
+    if (!previewStart || !previewEnd) return;
+    onWeatherPreview({ formKey, start_date: previewStart, work_end_date: previewEnd });
+    return () => onWeatherPreview(null);
+  }, [formKey, onWeatherPreview, previewStart, previewEnd]);
   const statusText = proposal?.status === 'PENDING' ? 'Awaiting PM review'
     : proposal?.status === 'CHANGES_REQUESTED' ? 'Changes requested' : 'Propose work dates';
   const send = async (path: string, payload: object) => {
@@ -1499,6 +1515,7 @@ const approvedDateStyles = StyleSheet.create({
 
 export default function SchedulingScreen() {
   const { user, can } = useAuth();
+  const [workDatePreview, setWorkDatePreview] = useState<WorkDatePreview | null>(null);
   const isSp = user?.role === 'CX_SP';
   const isAdmin = user?.role === 'ADMIN';
   const isPm = user?.role === 'PROJECT_MANAGER';
@@ -1563,6 +1580,13 @@ export default function SchedulingScreen() {
     ?? (active?.crew?.finalized ? active.crew.work_plan?.days.length ?? null : null);
   const plannedWorkDays = finalizedWorkDays ?? workingDays;
   const approvedDates = active?.admin_decision;
+  const dateReview = active?.work_date_review;
+  const workDatesKey = `${active?.site_id ?? ''}:${role}:${active?.handoff_version ?? ''}:${dateReview?.id ?? ''}:${dateReview?.status ?? ''}`;
+  const scheduledWeatherDates = approvedDates?.start_date ? approvedDates : dateReview?.status === 'APPROVED' ? dateReview : null;
+  const proposedWeatherDates = active?.work_dates_ready
+    ? dateReview?.status === 'PENDING' ? dateReview : workDatePreview?.formKey === workDatesKey ? workDatePreview : null
+    : null;
+  const weatherDates = scheduledWeatherDates ?? proposedWeatherDates;
   const confirmedStart = active?.handoff_version && approvedDates?.handoff_version === active.handoff_version
     ? approvedDates?.start_date ?? '' : '';
   const confirmedWindowDays = active?.submission_review?.decision === 'APPROVED'
@@ -1572,14 +1596,16 @@ export default function SchedulingScreen() {
     : confirmedWindowDays - (approvedDates?.weather_hold_history?.length ?? 0);
   const holdDays = Math.ceil(active?.duration_breakdown?.sa_hold_days ?? 0);
   const estimatedWithHold = workingDays == null ? null : workingDays + holdDays;
-  const sharedWorkingDays = confirmedWorkDays ?? finalizedWorkDays ?? estimatedWithHold;
+  const proposedWorkDays = countWorkdays(parseCalendarDate(proposedWeatherDates?.start_date ?? ''),
+    parseCalendarDate(proposedWeatherDates?.work_end_date ?? ''));
+  const sharedWorkingDays = confirmedWorkDays ?? proposedWorkDays ?? finalizedWorkDays ?? estimatedWithHold;
   const ehsNotice = active?.ehs_alert === ROOFTOP_HOIST_NOTICE ? null : active?.ehs_alert;
   const remainingScheduleChecks = active?.work_readiness_pending?.filter((check) => check !== 'Crew qualifications') ?? [];
   const canViewProviderPlan = isAdmin || (isPm && (!handoff.scope || !!active?.work_date_review));
   const workDates = active && (role === 'SCOPER' || role === 'PROJECT_MANAGER') && !approvedDates?.start_date
     && active.work_date_review?.status !== 'APPROVED'
     && (active.work_date_review || (role === 'SCOPER' && active.cxsp_plan?.finalized)) ? (
-    <WorkDatesCard key={`work-dates:${active.site_id}:${active.handoff_version ?? ''}:${active.work_date_review?.id ?? ''}:${active.work_date_review?.status ?? ''}`}
+    <WorkDatesCard key={workDatesKey} formKey={workDatesKey} onWeatherPreview={setWorkDatePreview}
       site={active} role={role} workingDays={plannedWorkDays} reload={schedules.reload} />
   ) : null;
 
@@ -1649,14 +1675,17 @@ export default function SchedulingScreen() {
           <View style={{ flexDirection: 'row', gap: space(3), flexWrap: 'wrap', zIndex: Platform.OS === 'web' ? 2 : undefined }}>
             <Stat label="Maximum Crew on Site" value={active.crew?.peak_headcount == null ? 'Pending' : `${active.crew.peak_headcount} people`}
               icon="users" color={active.crew?.peak_headcount == null ? colors.warn : colors.accent} />
-            <WorkingDaysStat days={sharedWorkingDays} />
+            <WorkingDaysStat days={sharedWorkingDays} hasWorkDates={!!weatherDates} />
             <Stat label="FBA gate" value={active.fba_ready ? 'Ready' : active.workflow_state || 'Pending'} icon="check-circle" color={active.fba_ready ? colors.ok : colors.warn} />
           </View>
-          <SiteWeather siteId={active.site_id}
-            startDate={approvedDates?.start_date ?? active.work_date_review?.start_date}
-            endDate={approvedDates?.work_end_date ?? active.work_date_review?.work_end_date}
-            canEditWindLimits={isPm}
-            weatherHoldDates={approvedDates?.weather_hold_history?.map((change) => change.work_date)} />
+          {active.cxsp_plan?.finalized && active.cxsp_plan.mos_ready && active.cxsp_plan.material_date ? (
+            <SiteWeather siteId={active.site_id}
+              startDate={weatherDates?.start_date}
+              endDate={weatherDates?.work_end_date}
+              proposed={!!weatherDates && !scheduledWeatherDates}
+              canEditWindLimits={isPm}
+              weatherHoldDates={approvedDates?.weather_hold_history?.map((change) => change.work_date)} />
+          ) : null}
           {(role === 'SCOPER' || isAdmin) && active.crew ? (
             <CrewRequirementsCard crew={active.crew} crewPermits={isAdmin ? active.permits ?? [] : undefined} />
           ) : null}
