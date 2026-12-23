@@ -1,3 +1,4 @@
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { formatDate, parseCalendarDate } from '../../lib/format';
@@ -57,6 +58,59 @@ const temperature = (value: number | null, unit: string) => value == null ? null
 const gust = (value: number | null) => value == null ? null : `Gusts ${value} mph`;
 const dayMs = 86_400_000;
 
+const weatherAppearance = {
+  clear: { icon: 'weather-sunny', label: 'Clear', color: tint.warn.fg, background: tint.warn.bg },
+  partlyCloudy: { icon: 'weather-partly-cloudy', label: 'Partly cloudy', color: '#4B638D', background: '#EDF3FC' },
+  cloudy: { icon: 'weather-cloudy', label: 'Cloudy', color: tint.neutral.fg, background: tint.neutral.bg },
+  rain: { icon: 'weather-rainy', label: 'Rain', color: '#1856AE', background: '#E9F2FF' },
+  snow: { icon: 'weather-snowy', label: 'Snow', color: '#086880', background: '#E5F6FA' },
+  wintryMix: { icon: 'weather-snowy-rainy', label: 'Wintry mix', color: '#335B96', background: '#EAF1FC' },
+  hail: { icon: 'weather-hail', label: 'Hail', color: '#335B96', background: '#EAF1FC' },
+  thunderstorm: { icon: 'weather-lightning-rainy', label: 'Thunderstorms', color: '#6043A0', background: '#F0EBFC' },
+  fog: { icon: 'weather-fog', label: 'Fog or haze', color: tint.neutral.fg, background: tint.neutral.bg },
+  windy: { icon: 'weather-windy', label: 'Windy', color: tint.ok.fg, background: tint.ok.bg },
+} as const satisfies Record<string, { icon: React.ComponentProps<typeof MaterialCommunityIcons>['name']; label: string; color: string; background: string }>;
+
+type WeatherKind = keyof typeof weatherAppearance;
+
+function weatherKind(conditions: string | null | undefined): WeatherKind | null {
+  if (!conditions) return null;
+  if (/\b(thunderstorms?|lightning|thunder)\b/i.test(conditions)) return 'thunderstorm';
+  if (/\bhail\b/i.test(conditions)) return 'hail';
+  const snow = /\b(snow\w*|flurr(?:y|ies)|blizzards?)\b/i.test(conditions);
+  const rain = /\b(rain\w*|drizzle)\b/i.test(conditions);
+  if ((snow && rain) || /\b(freezing rain|freezing drizzle|ice pellets?|sleet)\b/i.test(conditions)) return 'wintryMix';
+  if (snow) return 'snow';
+  if (rain || /\bshowers?\b/i.test(conditions)) return 'rain';
+  if (/\b(fog|mist|haz[ey]|smoke)\b/i.test(conditions)) return 'fog';
+  const cloudCover = /^(\d+(?:\.\d+)?)% cloud cover$/i.exec(conditions.trim());
+  if (cloudCover) {
+    const percent = Number(cloudCover[1]);
+    return percent >= 75 ? 'cloudy' : percent >= 25 ? 'partlyCloudy' : 'clear';
+  }
+  if (/\b(partly|partially|scattered|few)\s+(cloud\w*|sunny|clear)\b/i.test(conditions)) return 'partlyCloudy';
+  if (/\b(cloud\w*|overcast)\b/i.test(conditions)) return 'cloudy';
+  if (/\b(clear|sunny|fair)\b/i.test(conditions)) return 'clear';
+  if (/\b(windy|breezy|gusty)\b/i.test(conditions)) return 'windy';
+  return null;
+}
+
+function predominantWeather(hours: WeatherHour[] = []) {
+  const counts = new Map<WeatherKind, number>();
+  for (const hour of hours) {
+    const kind = weatherKind(hour.conditions);
+    if (kind) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  }
+  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
+}
+
+function WeatherIcon({ kind, size }: { kind: WeatherKind; size: number }) {
+  const { icon, color, background } = weatherAppearance[kind];
+  return <View aria-hidden style={[styles.weatherIcon, { width: size, height: size, backgroundColor: background }]}>
+    <MaterialCommunityIcons name={icon} size={Math.round(size * 0.62)} color={color} />
+  </View>;
+}
+
 function siteDate(formatter: Intl.DateTimeFormat, value: string) {
   const parts = formatter.formatToParts(new Date(value));
   const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value;
@@ -99,12 +153,16 @@ function WeatherRows({ rows, label, timeZone }: { rows: WeatherRow[]; label: str
     {rows.map((row) => {
       const details = row.details.filter(Boolean).join(' · ');
       const time = siteTime(row.at, timeZone);
+      const kind = weatherKind(row.conditions);
       return <View key={row.at} style={[styles.hour, row.highlighted && styles.attentionHour]}>
         <Text accessibilityLabel={row.highlighted ? `${time}, flagged for weather review` : undefined}
           style={[s.body, styles.time, row.highlighted && styles.attentionText]}>{time}</Text>
-        <View style={styles.conditions}>
-          {row.conditions ? <Text style={s.body}>{row.conditions}</Text> : null}
-          {details ? <Muted>{details}</Muted> : null}
+        <View style={[styles.weatherReading, styles.conditions]}>
+          {kind ? <WeatherIcon kind={kind} size={32} /> : null}
+          <View style={styles.conditions}>
+            {row.conditions ? <Text style={[s.body, styles.conditionLabel]}>{row.conditions}</Text> : null}
+            {details ? <Muted>{details}</Muted> : null}
+          </View>
         </View>
       </View>;
     })}
@@ -199,8 +257,9 @@ export function SiteWeather({ siteId, startDate, endDate, proposed = false, weat
   const lastHour = data?.hours[data.hours.length - 1];
   const forecastThrough = lastHour ? siteDate(dateFormatter, lastHour.start_time) : null;
   const observation = data?.observation;
-  const observationDetails = observation ? [
-    observation.conditions, temperature(observation.temperature, 'F'),
+  const observationKind = weatherKind(observation?.conditions);
+  const observationTemperature = temperature(observation?.temperature ?? null, 'F');
+  const observationWind = observation ? [
     observation.wind_mph == null ? null : `Wind ${observation.wind_mph} mph`, gust(observation.gust_mph),
   ].filter(Boolean).join(' · ') : null;
   const browseTo = (day: string) => {
@@ -230,7 +289,16 @@ export function SiteWeather({ siteId, startDate, endDate, proposed = false, weat
         <View style={styles.observation}>
           <Text style={s.title}>Latest nearby observation</Text>
           {observation ? <>
-            {observationDetails ? <Text style={s.body}>{observationDetails}</Text> : null}
+            <View style={styles.weatherReading}>
+              {observationKind ? <WeatherIcon kind={observationKind} size={56} /> : null}
+              <View style={styles.conditions}>
+                <View style={styles.observationHeadline}>
+                  {observationTemperature ? <Text style={styles.observationTemperature}>{observationTemperature}</Text> : null}
+                  {observation.conditions ? <Text style={[s.body, styles.conditionLabel]}>{observation.conditions}</Text> : null}
+                </View>
+                {observationWind ? <Muted>{observationWind}</Muted> : null}
+              </View>
+            </View>
             <Muted>{[observation.station, siteTime(observation.at, data.time_zone, true)].filter(Boolean).join(' · ')}</Muted>
           </> : <Muted>Nearby station readings are unavailable.</Muted>}
         </View>
@@ -249,15 +317,19 @@ export function SiteWeather({ siteId, startDate, endDate, proposed = false, weat
         {date ?
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.dateTabs}>
             {dates.map((day) => {
+              const kind = predominantWeather(hoursByDate.get(day));
               const reasons = review?.days[day]?.reasons ?? [];
               const label = reasons.some((reason) => reason.severity === 'risk') ? 'Weather Risk'
                 : reasons.length ? 'Site Check' : null;
               return <Pressable key={day} accessibilityRole="tab" accessibilityState={{ selected: day === date }}
                 onPress={() => setNavigation({ rangeKey, browsingStart, selectedDate: day })}
-                style={[s.chip, day === date && s.chipOn, label && styles.attentionTab]}>
-                <Text style={[s.chipText, day === date && styles.selectedText, label && styles.attentionText]}>
-                  {[formatDate(day) ?? day, label].filter(Boolean).join(' · ')}
-                </Text>
+                style={[s.chip, styles.dateTab, day === date && s.chipOn, label && styles.attentionTab]}>
+                {kind ? <WeatherIcon kind={kind} size={32} /> : null}
+                <View style={styles.dateTabText}>
+                  <Text style={[s.chipText, styles.conditionLabel, day === date && styles.selectedText]}>{formatDate(day) ?? day}</Text>
+                  {kind ? <Muted>{weatherAppearance[kind].label}</Muted> : null}
+                  {label ? <Text style={[s.chipText, styles.attentionText]}>{label}</Text> : null}
+                </View>
               </Pressable>;
             })}
           </ScrollView>
@@ -301,14 +373,21 @@ export function SiteWeather({ siteId, startDate, endDate, proposed = false, weat
 const styles = StyleSheet.create({
   row: { flexWrap: 'wrap', gap: space(2) },
   dateTabs: { gap: space(1.5), paddingVertical: space(1) },
+  dateTab: { borderRadius: radius.md, minHeight: 56, paddingVertical: space(1.5), gap: space(2) },
+  dateTabText: { gap: space(0.25) },
   attentionTab: { backgroundColor: tint.warn.bg, borderColor: tint.warn.line },
   selectedText: { color: colors.accent },
   attentionText: { color: tint.warn.fg },
   reasons: { gap: space(1) },
   observation: { gap: space(1), padding: space(3), borderRadius: radius.md, backgroundColor: colors.surfaceAlt },
+  observationHeadline: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', columnGap: space(2) },
+  observationTemperature: { ...s.title, fontSize: 27, fontVariant: ['tabular-nums'] },
+  weatherReading: { flexDirection: 'row', alignItems: 'center', gap: space(2) },
+  weatherIcon: { alignItems: 'center', justifyContent: 'center', borderRadius: radius.md },
   hourList: { maxHeight: 320, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border },
-  hour: { flexDirection: 'row', gap: space(2), padding: space(2.5), borderBottomWidth: 1, borderBottomColor: colors.border },
+  hour: { flexDirection: 'row', alignItems: 'center', gap: space(2), padding: space(2.5), borderBottomWidth: 1, borderBottomColor: colors.border },
   attentionHour: { backgroundColor: tint.warn.bg, borderBottomColor: tint.warn.line },
   time: { minWidth: 100, fontWeight: '600' },
   conditions: { flex: 1, minWidth: 0 },
+  conditionLabel: { fontWeight: '600' },
 });
