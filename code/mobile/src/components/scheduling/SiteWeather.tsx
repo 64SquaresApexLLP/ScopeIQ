@@ -132,14 +132,17 @@ function RecordedWeather({ siteId, date }: { siteId: string; date: string }) {
   </>;
 }
 
-export function SiteWeather({ siteId, startDate, endDate, weatherHoldDates = [], canEditWindLimits = false }: {
-  siteId: string; startDate?: string | null; endDate?: string | null; weatherHoldDates?: string[]; canEditWindLimits?: boolean;
+export function SiteWeather({ siteId, startDate, endDate, proposed = false, weatherHoldDates = [], canEditWindLimits = false }: {
+  siteId: string; startDate?: string | null; endDate?: string | null; proposed?: boolean;
+  weatherHoldDates?: string[]; canEditWindLimits?: boolean;
 }) {
   const weather = useApi<SiteWeatherResult & { review?: WeatherReview }>(`/scheduling/sites/${encodeURIComponent(siteId)}/weather`, {
     pollMs: 300_000, keepPolling: (data) => data.available || data.reason === 'unavailable',
   });
-  const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const [browsingStart, setBrowsingStart] = useState<string | null>(null);
+  const rangeKey = `${siteId}:${startDate ?? ''}:${endDate ?? ''}:${proposed}`;
+  const [navigation, setNavigation] = useState({ rangeKey, browsingStart: null as string | null, selectedDate: null as string | null });
+  if (navigation.rangeKey !== rangeKey) setNavigation({ rangeKey, browsingStart: null, selectedDate: null });
+  const { browsingStart, selectedDate } = navigation;
   const [clock, setClock] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setClock(Date.now()), 60_000);
@@ -152,20 +155,23 @@ export function SiteWeather({ siteId, startDate, endDate, weatherHoldDates = [],
     timeZone: data?.time_zone ?? 'UTC', year: 'numeric', month: '2-digit', day: '2-digit',
   });
   const today = data ? siteDate(dateFormatter, new Date(clock).toISOString()) : null;
-  const scheduleStart = parseCalendarDate(startDate ?? '') ? startDate : null;
-  const scheduleEnd = parseCalendarDate(endDate ?? '') ? endDate : null;
-  let currentStart = today && (!scheduleStart || today >= scheduleStart) ? today : scheduleStart;
-  if (currentStart && scheduleEnd && currentStart > scheduleEnd) {
-    currentStart = isWeekday(scheduleEnd) ? scheduleEnd : adjacentWeekday(scheduleEnd, -1);
+  const scheduleStart = startDate && parseCalendarDate(startDate) ? startDate : null;
+  const scheduleEnd = endDate && parseCalendarDate(endDate) ? endDate : scheduleStart;
+  let currentStart = scheduleStart;
+  if (!proposed && scheduleStart && scheduleEnd && today && today > scheduleStart) {
+    currentStart = today <= scheduleEnd ? today : isWeekday(scheduleEnd) ? scheduleEnd : adjacentWeekday(scheduleEnd, -1);
+    if (currentStart < scheduleStart) currentStart = scheduleStart;
   }
-  const windowStart = browsingStart && currentStart && browsingStart < currentStart
-    && (!scheduleStart || browsingStart >= scheduleStart) ? browsingStart : currentStart;
-  const weekEnd = windowStart ? shiftDate(windowStart, 6) : null;
-  const windowEnd = scheduleEnd && weekEnd && scheduleEnd < weekEnd ? scheduleEnd : weekEnd;
-  const previous = windowStart && scheduleStart && windowStart > scheduleStart ? adjacentWeekday(windowStart, -1) : null;
-  const next = windowStart && currentStart && windowStart < currentStart ? adjacentWeekday(windowStart, 1) : null;
-  const dates = windowStart && windowEnd ? Array.from({ length: 7 }, (_, offset) => shiftDate(windowStart, offset))
-    .filter((day) => day <= windowEnd && isWeekday(day) && ((today && day < today) || !weatherHoldDates.includes(day))) : [];
+  const windowStart = browsingStart && scheduleStart && scheduleEnd && browsingStart >= scheduleStart && browsingStart <= scheduleEnd
+    ? browsingStart : currentStart;
+  const windowLength = windowStart && scheduleEnd ? Math.min(7, (Date.parse(scheduleEnd) - Date.parse(windowStart)) / dayMs + 1) : 0;
+  const windowEnd = windowStart && windowLength > 0 ? shiftDate(windowStart, windowLength - 1) : null;
+  const previous = windowStart && scheduleStart && windowStart > scheduleStart
+    ? shiftDate(windowStart, -Math.min(7, (Date.parse(windowStart) - Date.parse(scheduleStart)) / dayMs)) : null;
+  const nextWorkday = windowEnd && scheduleEnd && windowEnd < scheduleEnd ? adjacentWeekday(windowEnd, 1) : null;
+  const next = nextWorkday && scheduleEnd && nextWorkday <= scheduleEnd ? nextWorkday : null;
+  const dates = windowStart && windowEnd ? Array.from({ length: windowLength }, (_, offset) => shiftDate(windowStart, offset))
+    .filter((day) => isWeekday(day) && ((today && day < today) || !weatherHoldDates.includes(day))) : [];
   const hoursByDate = new Map<string, WeatherHour[]>();
   for (const hour of data?.hours ?? []) {
     const date = data?.time_zone ? siteDate(dateFormatter, hour.start_time) : hour.start_time.slice(0, 10);
@@ -198,14 +204,13 @@ export function SiteWeather({ siteId, startDate, endDate, weatherHoldDates = [],
     observation.wind_mph == null ? null : `Wind ${observation.wind_mph} mph`, gust(observation.gust_mph),
   ].filter(Boolean).join(' · ') : null;
   const browseTo = (day: string) => {
-    setBrowsingStart(currentStart && day < currentStart ? day : null);
-    setSelectedDate(day);
+    setNavigation({ rangeKey, browsingStart: day, selectedDate: null });
   };
 
   return (
     <TimelineSection title="Site Weather" needsAttention={!!activeAlerts?.length || riskyDays.length > 0}
       summary={todayNeedsReview ? <Badge color={colors.warn} text="Weather review today" />
-        : riskyDays.length ? <Badge color={colors.warn} text={`${riskyDays.length} workdays to review`} />
+        : riskyDays.length ? <Badge color={colors.warn} text={`${riskyDays.length} ${riskyDays.length === 1 ? 'workday' : 'workdays'} to review`} />
         : activeAlerts?.length ? <Badge color={colors.warn}
         text={`${activeAlerts.length} active ${activeAlerts.length === 1 ? 'alert' : 'alerts'}`} /> : undefined}>
       {weather.loading && !weather.data ? <Loading rows={2} /> : null}
@@ -233,13 +238,13 @@ export function SiteWeather({ siteId, startDate, endDate, weatherHoldDates = [],
       {canEditWindLimits && review ? <WeatherWindLimits siteId={siteId} review={review}
         reload={() => weather.reload(true)} /> : null}
       {windowStart && windowEnd ? <>
-        <Text style={s.title}>Weather for working days</Text>
+        <Text style={s.title}>{proposed ? 'Weather for proposed workdays' : 'Weather for scheduled workdays'}</Text>
         <Row style={styles.row}>
-          {scheduleStart ? <Button small kind="secondary" icon="chevron-left" title="Previous workday"
-            disabled={!previous || previous < scheduleStart} onPress={() => previous && browseTo(previous)} /> : null}
+          <Button small kind="secondary" icon="chevron-left" title="Previous workdays"
+            disabled={!previous} onPress={() => previous && browseTo(previous)} />
           <Muted>{`${formatDate(windowStart)} – ${formatDate(windowEnd)}`}</Muted>
-          {scheduleStart ? <Button small kind="secondary" iconRight="chevron-right" title="Next workday"
-            disabled={!next} onPress={() => next && currentStart && browseTo(next > currentStart ? currentStart : next)} /> : null}
+          <Button small kind="secondary" iconRight="chevron-right" title="Next workdays"
+            disabled={!next} onPress={() => next && browseTo(next)} />
         </Row>
         {date ?
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.dateTabs}>
@@ -248,7 +253,7 @@ export function SiteWeather({ siteId, startDate, endDate, weatherHoldDates = [],
               const label = reasons.some((reason) => reason.severity === 'risk') ? 'Weather Risk'
                 : reasons.length ? 'Site Check' : null;
               return <Pressable key={day} accessibilityRole="tab" accessibilityState={{ selected: day === date }}
-                onPress={() => setSelectedDate(day)}
+                onPress={() => setNavigation({ rangeKey, browsingStart, selectedDate: day })}
                 style={[s.chip, day === date && s.chipOn, label && styles.attentionTab]}>
                 <Text style={[s.chipText, day === date && styles.selectedText, label && styles.attentionText]}>
                   {[formatDate(day) ?? day, label].filter(Boolean).join(' · ')}
@@ -285,8 +290,9 @@ export function SiteWeather({ siteId, startDate, endDate, weatherHoldDates = [],
               ],
             };
           })} />
-        </> : (!forecastThrough || date <= forecastThrough)
-          ? <Muted>Hourly weather is unavailable for this workday.</Muted> : null) : null}
+        </> : <Muted>{forecastThrough && date > forecastThrough
+          ? 'Hourly forecast is not available yet for this workday.'
+          : 'Hourly weather is unavailable for this workday.'}</Muted>) : null}
       </> : null}
     </TimelineSection>
   );
