@@ -12,7 +12,7 @@ import { mutateApi, useApi } from '../../lib/useApi';
 import { colors, font, radius, shadowPopover, space } from '../theme';
 import { Badge, Banner, Button, Card, ConfirmDialog, Dialog, EmptyState, ErrorView, Icon, Loading, Section, SegmentedTabs, Skeleton, TabItem } from '../ui';
 import { Inspector, SiteTab } from './pipeline/Inspector';
-import { elapsed, RUN_STATE, runState, STATE, stageState } from './pipeline/model';
+import { elapsed, pipelineWarningParams, RUN_STATE, runState, STATE, stageState } from './pipeline/model';
 import { StageFlow } from './pipeline/StageFlow';
 import { ActivityView, DocumentsView, FindingsView, OverviewView } from './pipeline/Views';
 import { StepDetailView } from './PipelineSteps';
@@ -48,7 +48,10 @@ function defaultStage(steps: PipelineStep[]): string {
     ?? [...steps].reverse().find((s) => s.status === 'DONE') ?? steps[0]).key;
 }
 
-export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: string; siteName?: string; onFinished?: () => void; onOpenTab?: (t: SiteTab, runId?: string) => void }) {
+export function Pipeline({ siteId, siteName, onFinished, onOpenTab, scrollToWarning }: {
+  siteId: string; siteName?: string; onFinished?: () => void; onOpenTab?: (t: SiteTab, runId?: string) => void;
+  scrollToWarning: (warning: View) => void;
+}) {
   const { can, user } = useAuth();
   const { width, height } = useWindowDimensions();
   const isAdmin = user?.role === 'ADMIN';
@@ -63,7 +66,7 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: 
   const history = useApi<PipelineRun[]>(`/pipeline/runs?site_id=${siteId}&limit=10`);
   const [historyOpen, setHistoryOpen] = useState(false);
   const siteActions = useApi<any[]>(historyOpen ? `/pipeline/sites/${siteId}/actions?limit=50` : null);
-  const params = useLocalSearchParams<{ view?: string; runId?: string }>();
+  const params = useLocalSearchParams<{ view?: string; runId?: string; focus?: string }>();
   const [started, setStarted] = useState<string | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(params.runId ?? null);
   useEffect(() => { setSelectedRunId(params.runId ?? null); }, [params.runId]);
@@ -73,11 +76,30 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: 
   const [confirm, setConfirm] = useState<'run' | 'cancel' | null>(null);
   const [err, setErr] = useState<ApiError | null>(null);
   const [view, setViewState] = useState<View_>(VIEWS.includes(params.view as View_) ? (params.view as View_) : 'overview');
-  const setView = (v: View_) => { setViewState(v); router.setParams({ view: v }); };
+  const [warningFocus, setWarningFocus] = useState(params.focus === 'warnings' ? 1 : 0);
+  const setView = (v: View_) => {
+    setViewState(v);
+    setWarningFocus(0);
+    router.setParams({ view: v, focus: undefined });
+  };
 
   const activeLatestId = started ?? latest.data?.RUN_ID ?? null;
   const id = selectedRunId ?? activeLatestId;
   const isViewingHistorical = selectedRunId !== null && selectedRunId !== activeLatestId;
+
+  const selectRun = (selected: PipelineRun) => {
+    setSelectedRunId(selected.RUN_ID);
+    setSelectedStage(null);
+    setHistoryOpen(false);
+    if (selected.STATUS === 'SUCCEEDED_WITH_WARNINGS') {
+      setViewState('activity');
+      setWarningFocus((request) => request + 1);
+      router.setParams(pipelineWarningParams(selected.RUN_ID));
+    } else {
+      setWarningFocus(0);
+      router.setParams({ runId: selected.RUN_ID, focus: undefined });
+    }
+  };
 
   // the run is re-read every 500 ms while it is running, so the stages update live
   const run = useApi<PipelineRun>(id ? `/pipeline/runs/${id}` : null, { pollMs: 500, keepPolling: (r) => r.STATUS === 'RUNNING' });
@@ -112,6 +134,8 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: 
   const start = async () => {
     if (!canRun) return;
     setConfirm(null); setErr(null); setSelectedRunId(null); setSelectedStage(null);
+    setWarningFocus(0);
+    router.setParams({ runId: undefined, focus: undefined });
     try {
       const res = await api.post<{ run_id: string }>(`/pipeline/sites/${siteId}/start`);
       setStarted(res.run_id);
@@ -191,7 +215,7 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: 
       ) : null}
       {!hasRunRole && (view === 'overview' || view === 'stages') ? <Banner kind="neutral" icon="lock">Only a Scoper or a Reviewer can run the pipeline. You can review every stage below.</Banner> : null}
       {isViewingHistorical ? (
-        <Banner kind="info" title={`Viewing an earlier run: ${id}`} action={<Button small kind="secondary" title="Back to latest run" onPress={() => { setSelectedRunId(null); setSelectedStage(null); router.setParams({ runId: undefined }); mutateApi(); }} />}>
+        <Banner kind="info" title={`Viewing an earlier run: ${id}`} action={<Button small kind="secondary" title="Back to latest run" onPress={() => { setSelectedRunId(null); setSelectedStage(null); setWarningFocus(0); router.setParams({ runId: undefined, focus: undefined }); mutateApi(); }} />}>
           Its stages and results are shown below.
         </Banner>
       ) : null}
@@ -290,10 +314,10 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: 
             </>
           ) : null}
           {view === 'documents' && steps ? <DocumentsView run={r} steps={steps} /> : null}
-          {view === 'activity' && steps ? <ActivityView run={r} steps={steps} history={history.data ?? []} currentId={id}
-            onSelectRun={(rid) => { setSelectedRunId(rid === activeLatestId ? null : rid); setSelectedStage(null); }} /> : null}
+          {view === 'activity' ? <ActivityView run={r} steps={steps ?? []} history={history.data ?? []} currentId={id}
+            onSelectRun={selectRun} warningFocus={warningFocus} scrollToWarning={scrollToWarning} /> : null}
           {view === 'findings' && steps ? <FindingsView run={r} steps={steps} siteId={siteId} onOpenTab={openTab} /> : null}
-          {view !== 'overview' && view !== 'stages' && !steps ? <Card><EmptyState icon="clock" title="No stage tracking for this run" text="Run the pipeline again to see this view." /></Card> : null}
+          {(view === 'documents' || view === 'findings') && !steps ? <Card><EmptyState icon="clock" title="No stage tracking for this run" text="Run the pipeline again to see this view." /></Card> : null}
         </>
       )}
 
@@ -319,7 +343,8 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab }: { siteId: 
                 const hs = RUN_STATE[runState(h, hSteps.length ? hSteps : null)];
                 const sel = h.RUN_ID === id;
                 return (
-                  <Pressable key={h.RUN_ID} onPress={() => { setSelectedRunId(h.RUN_ID === activeLatestId ? null : h.RUN_ID); setSelectedStage(null); setHistoryOpen(false); }}
+                  <Pressable key={h.RUN_ID} onPress={() => selectRun(h)} accessibilityRole="button"
+                    accessibilityHint={h.STATUS === 'SUCCEEDED_WITH_WARNINGS' ? 'Opens the warnings for this pipeline run' : undefined}
                     style={({ hovered }: any) => ({ flexDirection: 'row', alignItems: 'center', gap: space(3), padding: space(3), borderBottomWidth: i === a.length - 1 ? 0 : 1, borderBottomColor: colors.border, backgroundColor: sel ? colors.soft : hovered ? colors.surfaceAlt : '#fff' })}>
                     <Icon name={sel ? 'eye' : 'clock'} size={14} color={sel ? colors.accent : colors.faint} />
                     <View style={{ flex: 1, minWidth: 0 }}>

@@ -66,6 +66,10 @@ export function runState(run: PipelineRun | null | undefined, steps: PipelineSte
   return 'COMPLETED';
 }
 
+export function pipelineWarningParams(runId: string) {
+  return { tab: 'pipeline', view: 'activity', runId, focus: 'warnings' };
+}
+
 export const elapsed = (a?: string | null, b?: string | null) => {
   if (!a) return '';
   const end = b ? new Date(b).getTime() : Date.now();

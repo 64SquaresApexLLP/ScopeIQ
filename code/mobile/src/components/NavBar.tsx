@@ -8,6 +8,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../lib/auth';
 import { clean, roleLabel } from '../lib/format';
 import { useApi } from '../lib/useApi';
+import { BrandMark, BrandName } from './Brand';
 import { colors, controlHeight, font, gutter, radius, shadow, shadowPopover, space } from './theme';
 import { Avatar } from './ui';
 
@@ -75,11 +76,11 @@ function Logo({ compact, onPress }: { compact?: boolean; onPress?: () => void })
     <Pressable onPress={onPress ?? (() => router.replace('/(tabs)'))} accessibilityRole="button" accessibilityLabel={compact ? 'Expand navigation menu' : 'Collapse navigation menu'}
       style={({ hovered }: any) => ({ flexDirection: 'row', alignItems: 'center', justifyContent: compact ? 'center' : 'flex-start', gap: 10, opacity: hovered ? 0.9 : 1 })}>
       <View style={shell.brandMark}>
-        <Feather name="radio" size={17} color="#fff" />
+        <BrandMark size={36} />
       </View>
       {!compact ? (
         <View>
-          <Text style={[shell.brandName, { color: '#fff' }]}>ScopeIQ</Text>
+          <BrandName style={[shell.brandName, { color: '#fff' }]} onDark />
           <Text style={{ color: colors.navyMuted, fontSize: 11, fontWeight: '500', letterSpacing: 0.2 }}>Cell-site scoping</Text>
         </View>
       ) : null}
@@ -186,8 +187,8 @@ function TopBar({ onMenu, narrow }: { crumbs?: Crumb[]; onMenu?: () => void; nar
           <Feather name="menu" size={20} color={colors.text} />
         </Pressable>
       ) : null}
-      <View style={shell.topBrand}>
-        <Text style={shell.brandName} numberOfLines={1}>ScopeIQ</Text>
+      <View id="scopeiq-top-brand" style={shell.topBrand}>
+        <BrandName style={shell.brandName} />
       </View>
       <Bell />
       <UserMenu compact={narrow} />
@@ -214,7 +215,7 @@ export function AppShell({ children, crumbs, insetTop = true }: { children: Reac
   const sidebar = (onNavigate?: () => void, forceExpanded = false) => {
     const compact = !forceExpanded && !expanded;
     return (
-      <View style={[shell.sidebar, compact && shell.compactSidebar, narrow && shell.drawerSidebar]}>
+      <View nativeID="scopeiq-sidebar" style={[shell.sidebar, compact && shell.compactSidebar, narrow && shell.drawerSidebar]}>
         <View style={[shell.sidebarBrand, compact && { paddingHorizontal: 0 }]}>
           <Logo compact={compact} onPress={forceExpanded ? () => { onNavigate?.(); router.replace('/(tabs)'); } : toggleExpanded} />
         </View>
@@ -250,7 +251,7 @@ const shell = StyleSheet.create({
   compactTopBar: { minHeight: 60, gap: space(2), paddingHorizontal: space(3) },
   topBrand: { flex: 1, minWidth: 0 },
   brandName: { fontFamily: font.heading, fontSize: 20, fontWeight: '800', color: colors.primary, letterSpacing: -0.45 },
-  brandMark: { width: 36, height: 36, borderRadius: radius.md, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
+  brandMark: { width: 36, height: 36, borderRadius: radius.md, backgroundColor: colors.surfaceAlt, alignItems: 'center', justifyContent: 'center' },
   headerControl: { width: controlHeight, height: controlHeight, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border,
     backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
   activeHeaderControl: { backgroundColor: colors.surfaceAlt },

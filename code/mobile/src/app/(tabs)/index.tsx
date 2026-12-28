@@ -5,11 +5,11 @@ import { Feather } from '@expo/vector-icons';
 import { Redirect, router, useFocusEffect } from 'expo-router';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, Text, View, useWindowDimensions } from 'react-native';
-import { elapsed, RUN_STATE, runState, STAGES, STATE, stageState } from '../../components/site/pipeline/model';
+import { elapsed, pipelineWarningParams, RUN_STATE, runState, STAGES, STATE, stageState } from '../../components/site/pipeline/model';
 import { colors, font, radius, shadowLift, space, tint } from '../../components/theme';
-import { Badge, Button, Chips, EmptyState, ErrorView, IconName, Loading, PageHeader, s, SearchBox, Skeleton } from '../../components/ui';
+import { Badge, Button, Chips, EmptyState, ErrorView, IconName, Loading, PageHeader, RowAction, s, SearchBox, Skeleton } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
-import { roleLabel, when } from '../../lib/format';
+import { when } from '../../lib/format';
 import { PipelineRun, PipelineStep, Row } from '../../lib/types';
 import { useApi } from '../../lib/useApi';
 import { ProviderHome } from '../../components/ProviderHome';
@@ -184,12 +184,16 @@ function Dashboard() {
   ].filter((e) => e.t).sort((a, b) => String(b.t).localeCompare(String(a.t))).slice(0, 12);
 
   const openSite = (id: string, tab?: string) => router.push({ pathname: '/site/[id]', params: tab ? { id, tab } : { id } });
+  const warningAction = (run?: PipelineRun) => {
+    if (run?.STATUS !== 'SUCCEEDED_WITH_WARNINGS' || user?.role === 'RF_ENGINEER') return undefined;
+    return () => router.push({ pathname: '/site/[id]', params: { id: run.SITE_ID, ...pipelineWarningParams(run.RUN_ID) } });
+  };
 
   return (
     <ScrollView style={s.screen} contentContainerStyle={[s.content, { maxWidth: 1480, width: '100%', alignSelf: 'center' }]}
       refreshControl={<RefreshControl refreshing={d.loading && !!d.data} onRefresh={() => reloadAll()} />}>
       {/* header */}
-      <PageHeader eyebrow={`Signed in as ${roleLabel(user?.role)}`} title="Scoping operations"
+      <PageHeader title="Scoping operations"
         subtitle="Site progress, pipeline runs and engineering reviews across your sites." actions={<>
           <Button kind="secondary" icon="rotate-cw" title="Refresh" onPress={() => reloadAll()} />
           <Button kind="secondary" icon="map-pin" title="All sites" onPress={() => router.push('/(tabs)/sites')} />
@@ -235,10 +239,12 @@ function Dashboard() {
                 const cur = run ? currentStage(run) : null;
                 const rv = RUN_STATE[state];
                 const open = perSite[site.SITE_ID];
+                const openWarnings = warningAction(run);
                 return (
-                  <Pressable key={site.SITE_ID} onPress={() => openSite(site.SITE_ID)} accessibilityRole="button" accessibilityLabel={`Site ${site.SITE_ID}, ${rv.label}`}
-                    style={({ hovered }: any) => ({ flexDirection: width >= 760 ? 'row' : 'column', alignItems: width >= 760 ? 'center' : 'stretch', gap: width >= 760 ? 0 : 6, paddingHorizontal: space(3), paddingVertical: space(3),
-                      borderBottomWidth: i === Math.min(shownSites.length, 10) - 1 ? 0 : 1, borderBottomColor: colors.border, backgroundColor: hovered ? colors.surfaceAlt : '#fff' })}>
+                  <View key={site.SITE_ID}
+                    style={{ flexDirection: width >= 760 ? 'row' : 'column', alignItems: width >= 760 ? 'center' : 'stretch', gap: width >= 760 ? 0 : 6, paddingHorizontal: space(3), paddingVertical: space(3),
+                      borderBottomWidth: i === Math.min(shownSites.length, 10) - 1 ? 0 : 1, borderBottomColor: colors.border, backgroundColor: '#fff' }}>
+                    <RowAction label={`Site ${site.SITE_ID}, ${rv.label}`} onPress={() => openSite(site.SITE_ID)} />
                     <View style={{ flex: 1.3, paddingHorizontal: space(2), minWidth: 0 }}>
                       <Text style={{ fontSize: 13.5, fontWeight: '600', color: colors.text }}>{site.SITE_ID}</Text>
                       <Text style={{ fontSize: 12, color: colors.muted }} numberOfLines={1}>{[site.SITE_NAME, site.CITY].filter(Boolean).join(' · ') || '—'}</Text>
@@ -247,12 +253,14 @@ function Dashboard() {
                       <Text style={{ fontSize: 12.5, color: cur ? colors.text : colors.faint }} numberOfLines={1}>{cur ? `${cur.n}. ${cur.title}` : 'Not run yet'}</Text>
                       {run ? <StageProgress r={run} /> : null}
                     </View>
-                    <View style={{ width: width >= 760 ? 170 : undefined, paddingHorizontal: space(2) }}><Badge text={rv.label} color={rv.color} dot /></View>
+                    <View style={{ width: width >= 760 ? 170 : undefined, paddingHorizontal: space(2), ...(openWarnings ? { zIndex: 2, pointerEvents: 'box-none' } : {}) }}>
+                      <Badge text={rv.label} color={rv.color} dot onPress={openWarnings} accessibilityHint="Opens the warnings for this pipeline run" />
+                    </View>
                     <Text style={{ width: width >= 760 ? 130 : undefined, paddingHorizontal: space(2), fontSize: 12.5, color: run ? colors.text : colors.faint }}>{run ? when(run.STARTED_AT) : 'Never'}</Text>
                     <View style={{ width: width >= 760 ? 96 : undefined, paddingHorizontal: space(2), alignItems: width >= 760 ? 'flex-end' : 'flex-start' }}>
                       {open ? <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.warn }}>{`${open.red} RL · ${open.rfi} RFI`}</Text> : <Text style={{ fontSize: 12.5, color: colors.faint }}>—</Text>}
                     </View>
-                  </Pressable>
+                  </View>
                 );
               })}
               {shownSites.length > 10 ? (
@@ -311,9 +319,11 @@ function Dashboard() {
                 const cur = currentStage(r);
                 const rv = RUN_STATE[runState(r, stepsOf(r))];
                 const skipped = stepsOf(r).filter((x) => x.status === 'SKIPPED').length;
+                const openWarnings = warningAction(r);
                 return (
-                  <Pressable key={r.RUN_ID} onPress={() => openSite(r.SITE_ID, 'pipeline')} accessibilityRole="button"
-                    style={({ hovered }: any) => ({ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space(3), paddingVertical: space(3), borderBottomWidth: i === a.length - 1 ? 0 : 1, borderBottomColor: colors.border, backgroundColor: hovered ? colors.surfaceAlt : '#fff' })}>
+                  <View key={r.RUN_ID}
+                    style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space(3), paddingVertical: space(3), borderBottomWidth: i === a.length - 1 ? 0 : 1, borderBottomColor: colors.border, backgroundColor: '#fff' }}>
+                    <RowAction label={`Open pipeline for ${r.SITE_ID}, ${rv.label}`} onPress={() => openSite(r.SITE_ID, 'pipeline')} />
                     <View style={{ flex: 1.2, paddingHorizontal: space(2), minWidth: 0 }}>
                       <Text style={{ fontSize: 13, fontWeight: '600', color: colors.text }}>{r.SITE_ID}</Text>
                       <Text style={{ fontSize: 11.5, color: colors.muted }} numberOfLines={1}>{siteName[r.SITE_ID] ?? ''}</Text>
@@ -323,15 +333,15 @@ function Dashboard() {
                       <Text style={{ fontSize: 12.5, color: colors.text }} numberOfLines={1}>{cur ? `${cur.n}. ${cur.title}` : '—'}</Text>
                       <StageProgress r={r} />
                     </View>
-                    <View style={{ width: 190, paddingHorizontal: space(2), gap: 3 }}>
-                      <Badge text={rv.label} color={rv.color} dot />
-                      {skipped ? <Text style={{ fontSize: 11, color: colors.muted }}>{`${skipped} stage${skipped === 1 ? '' : 's'} skipped`}</Text> : null}
+                    <View style={{ width: 190, paddingHorizontal: space(2), gap: 3, ...(openWarnings ? { zIndex: 2, pointerEvents: 'box-none' } : {}) }}>
+                      <Badge text={rv.label} color={rv.color} dot onPress={openWarnings} accessibilityHint="Opens the warnings for this pipeline run" />
+                      {skipped ? <Text style={{ fontSize: 11, color: colors.muted, pointerEvents: 'none' }}>{`${skipped} stage${skipped === 1 ? '' : 's'} skipped`}</Text> : null}
                     </View>
                     <Text style={{ width: 90, paddingHorizontal: space(2), fontSize: 12.5, color: colors.text }}>{elapsed(r.STARTED_AT, r.FINISHED_AT) || '—'}</Text>
                     <Text style={{ width: 130, paddingHorizontal: space(2), fontSize: 12.5, color: colors.text }}>{when(r.STARTED_AT)}</Text>
                     <Text style={{ width: 130, paddingHorizontal: space(2), fontSize: 12.5, color: r.FINISHED_AT ? colors.text : colors.faint }}>{r.FINISHED_AT ? when(r.FINISHED_AT) : r.STATUS === 'RUNNING' ? 'Running' : '—'}</Text>
                     <View style={{ width: 70, paddingHorizontal: space(2), alignItems: 'flex-end' }}><Feather name="arrow-right" size={15} color={colors.accent} /></View>
-                  </Pressable>
+                  </View>
                 );
               })}
             </View>

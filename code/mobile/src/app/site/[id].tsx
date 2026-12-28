@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshControl, ScrollView, Text, View } from 'react-native';
 import { AppShell } from '../../components/NavBar';
 import { BomView } from '../../components/site/BomView';
@@ -8,6 +8,7 @@ import { Handshake } from '../../components/site/Handshake';
 import type { HandshakeStage } from '../../components/site/Handshake';
 import { Overview } from '../../components/site/Overview';
 import { Pipeline } from '../../components/site/Pipeline';
+import { pipelineWarningParams } from '../../components/site/pipeline/model';
 import { ProviderBom, ProviderDrawings, ProviderReview, ProviderScope } from '../../components/site/Provider';
 import { Redlines } from '../../components/site/Redlines';
 import { colors, gutter, space } from '../../components/theme';
@@ -96,6 +97,18 @@ export default function Site() {
   const [handshakeStage, setHandshakeStage] = useState<HandshakeStage | null>(null);
   const handshakeState = activeTab === 'handshake' && handshakeStage?.siteId === id ? handshakeStage.state : undefined;
   const d = useApi<SiteDetail>(`/sites/${id}`);
+  const scroll = useRef<ScrollView>(null);
+  const content = useRef<View>(null);
+  const scrollToWarning = useCallback((warning: View) => {
+    if (!content.current) return;
+    warning.measureLayout(content.current, (_, y) => {
+      scroll.current?.scrollTo({ y, animated: true });
+    });
+  }, []);
+  const openWarnings = (runId: string) => {
+    router.setParams(pipelineWarningParams(runId));
+    setTab('pipeline');
+  };
 
   return (
     <AppShell crumbs={isAe ? [{ label: 'Sites', href: '/(tabs)/sites' }, { label: id }, { label: 'Redlines & RFIs' }]
@@ -105,7 +118,7 @@ export default function Site() {
           <SiteHeader id={id} d={d.data} handshakeState={handshakeState} />
           {tabs.length > 1 ? <Tabs tabs={tabs} value={activeTab} onChange={setTab} style={{ paddingHorizontal: gutter, marginTop: space(4), marginBottom: space(4) }} /> : <View style={{ height: space(4) }} />}
         </View>
-        <ScrollView
+        <ScrollView ref={scroll}
           contentContainerStyle={[s.content, { maxWidth: activeTab === 'pipeline' ? 1640 : activeTab === 'bom' || activeTab === 'handshake' ? 1440 : 1240, width: '100%', alignSelf: 'center' }]}
           refreshControl={<RefreshControl refreshing={d.loading} onRefresh={() => { void d.reload(); setKey((k) => k + 1); }} />}
         >
@@ -114,9 +127,9 @@ export default function Site() {
           ) : !d.data ? (
             <Loading />
           ) : (
-            <View key={`${activeTab}-${key}`}>
-              {!isAe && activeTab === 'overview' && <Overview d={d.data} reload={d.reload} />}
-              {!isAe && !isSp && !isRf && activeTab === 'pipeline' && <Pipeline siteId={id} siteName={d.data.site?.SITE_NAME} onFinished={d.reload} onOpenTab={(t, rid) => { router.setParams({ runId: rid ?? undefined }); setTab(t); }} />}
+            <View key={`${activeTab}-${key}`} ref={content} collapsable={false}>
+              {!isAe && activeTab === 'overview' && <Overview d={d.data} reload={d.reload} onOpenWarnings={openWarnings} />}
+              {!isAe && !isSp && !isRf && activeTab === 'pipeline' && <Pipeline siteId={id} siteName={d.data.site?.SITE_NAME} onFinished={d.reload} scrollToWarning={scrollToWarning} onOpenTab={(t, rid) => { router.setParams({ runId: rid ?? undefined }); setTab(t); }} />}
               {!isAe && !isSp && activeTab === 'handshake' && <Handshake siteId={id} onStageChange={setHandshakeStage} />}
               {!isAe && !isSp && !isRf && activeTab === 'discrepancies' && <Discrepancies siteId={id} onGoCurrentDiscrepancies={() => { router.setParams({ runId: undefined }); mutateApi(); }} />}
               {!isSp && activeTab === 'redlines' && <Redlines siteId={id} onGoCurrentPipeline={() => { router.setParams({ runId: undefined }); mutateApi(); setTab('pipeline'); }} />}

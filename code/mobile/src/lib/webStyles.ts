@@ -27,6 +27,7 @@ export function installWebStyles(): void {
     :is(input, textarea, select, button, [role="button"], [role="link"], [role="tab"], [role="checkbox"], a):focus-visible {
       outline: 2px solid ${colors.accent}; outline-offset: 2px;
     }
+    #scopeiq-sidebar, #scopeiq-top-brand, [data-scopeiq-page-heading] { user-select: none; caret-color: transparent; }
     ::selection { background: ${tint.info.line}; color: ${colors.text}; }
     ::-webkit-scrollbar { width: 10px; height: 10px; }
     ::-webkit-scrollbar-thumb { background: ${colors.borderStrong}; border-radius: ${radius.md}px; border: 2px solid transparent; background-clip: content-box; }

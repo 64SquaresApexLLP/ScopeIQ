@@ -6,6 +6,7 @@ import { router } from 'expo-router';
 import React, { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { BrandMark, BrandName } from '../components/Brand';
 import { colors, font, radius, shadow, shadowLift, space, tint } from '../components/theme';
 import { Button, ErrorView, Icon, IconName, Skeleton, s } from '../components/ui';
 import { ApiError } from '../lib/api';
@@ -19,13 +20,13 @@ type McIcon = React.ComponentProps<typeof MaterialCommunityIcons>['name'];
 const SKY = colors.accentLight;
 const web = (style: object) => style as any;   // web-only style keys (transitions, cursor)
 
-const ROLES: { role: string; icon: McIcon; blurb: string }[] = [
-  { role: 'SCOPER', icon: 'hard-hat', blurb: 'Upload documents, run the pipeline and review findings.' },
-  { role: 'AE_ENGINEER', icon: 'math-compass', blurb: 'Review drawings, respond to RFIs and complete redlines in the work queue.' },
-  { role: 'RF_ENGINEER', icon: 'radio-tower', blurb: 'RF Engineer.' },
-  { role: 'PROJECT_MANAGER', icon: 'clipboard-check-outline', blurb: 'Review scope, offer crew rates and finalize the work plan and budget.' },
-  { role: 'CX_SP', icon: 'handshake-outline', blurb: 'Review drawings and BOM, agree or request changes in the handshake.' },
-  { role: 'ADMIN', icon: 'shield-account-outline', blurb: 'Create sites and manage the platform.' },
+const ROLES: { role: string; icon: McIcon }[] = [
+  { role: 'SCOPER', icon: 'hard-hat' },
+  { role: 'AE_ENGINEER', icon: 'math-compass' },
+  { role: 'RF_ENGINEER', icon: 'radio-tower' },
+  { role: 'PROJECT_MANAGER', icon: 'clipboard-check-outline' },
+  { role: 'CX_SP', icon: 'handshake-outline' },
+  { role: 'ADMIN', icon: 'shield-account-outline' },
 ];
 
 const FEATURES: { icon: IconName; title: string; text: string }[] = [
@@ -59,14 +60,16 @@ function BrandBackdrop({ compact }: { compact: boolean }) {
               borderWidth: 1, borderColor: `rgba(147,197,253,${0.11 - k * 0.025})` }} />
           );
         })}
-        <MaterialCommunityIcons name="transmission-tower" size={tower} color="rgba(255,255,255,0.05)" />
+        <View style={{ opacity: 0.18 }}>
+          <BrandMark size={tower} />
+        </View>
       </View>
     </View>
   );
 }
 
-function RoleCard({ icon, title, blurb, selected, busy, onPress, children }: {
-  icon: McIcon; title: string; blurb: string; selected: boolean; busy: boolean; onPress: () => void; children?: React.ReactNode;
+function RoleCard({ icon, title, selected, busy, onPress, children }: {
+  icon: McIcon; title: string; selected: boolean; busy: boolean; onPress: () => void; children?: React.ReactNode;
 }) {
   const [hovered, setHovered] = useState(false);
   const active = selected || hovered;
@@ -76,7 +79,7 @@ function RoleCard({ icon, title, blurb, selected, busy, onPress, children }: {
       web({ transitionProperty: 'border-color, box-shadow, background-color', transitionDuration: '160ms' }),
       active ? shadowLift : shadow]}>
       <Pressable onPress={onPress} onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)} disabled={busy}
-        accessibilityRole="button" accessibilityLabel={`${title}. ${blurb}`} accessibilityState={{ selected, expanded: selected, busy }}
+        accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ selected, expanded: selected, busy }}
         style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: space(3), paddingVertical: space(3.5), paddingHorizontal: space(3.5),
           opacity: pressed ? 0.88 : 1 }, web({ cursor: busy ? 'default' : 'pointer' })]}>
         <View style={[{ width: 44, height: 44, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center',
@@ -84,10 +87,7 @@ function RoleCard({ icon, title, blurb, selected, busy, onPress, children }: {
           web({ transitionProperty: 'background-color', transitionDuration: '160ms' })]}>
           <MaterialCommunityIcons name={icon} size={22} color={selected ? '#fff' : colors.accent} />
         </View>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={s.title}>{title}</Text>
-          <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 19, marginTop: 2 }}>{blurb}</Text>
-        </View>
+        <Text style={[s.title, { flex: 1, minWidth: 0 }]}>{title}</Text>
         {busy ? <ActivityIndicator size="small" color={colors.accent} /> : (
           <View style={[{ width: 28, height: 28, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: active ? colors.soft : 'transparent' },
             web({ transitionProperty: 'background-color', transitionDuration: '160ms' })]}>
@@ -173,11 +173,11 @@ export default function Login() {
       <View style={{ flex: 1, padding: pad, paddingTop: split ? pad : space(6), paddingBottom: split ? pad : space(6), justifyContent: 'space-between', gap: split ? space(10) : space(4) }}>
         {/* brand */}
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: space(3) }}>
-          <View style={{ width: 42, height: 42, borderRadius: radius.md, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' }}>
-            <MaterialCommunityIcons name="radio-tower" size={22} color="#fff" />
+          <View style={{ width: 42, height: 42, borderRadius: radius.md, backgroundColor: colors.surfaceAlt, alignItems: 'center', justifyContent: 'center' }}>
+            <BrandMark size={40} />
           </View>
           <View style={{ flexShrink: 1 }}>
-            <Text style={{ fontFamily: font.heading, color: '#fff', fontSize: 21, fontWeight: '800', letterSpacing: -0.4 }}>ScopeIQ</Text>
+            <BrandName style={{ fontFamily: font.heading, color: '#fff', fontSize: 21, fontWeight: '800', letterSpacing: -0.4 }} onDark />
             <Text style={{ color: colors.navyText, fontSize: 10.5, fontWeight: '600', letterSpacing: 0.85, marginTop: 1 }}>
               CELL-SITE SCOPING AND ENGINEERING OPERATIONS
             </Text>
@@ -235,7 +235,7 @@ export default function Login() {
       {roleUsers.map(({ def, user }) => {
         const selected = chosen?.role === user.role;
         return (
-          <RoleCard key={user.user_id} icon={def.icon} title={roleLabel(user.role)} blurb={def.blurb} selected={selected}
+          <RoleCard key={user.user_id} icon={def.icon} title={roleLabel(user.role)} selected={selected}
             busy={busy === user.user_id && !selected} onPress={() => pick(user)}>
             {selected ? form : null}
           </RoleCard>
