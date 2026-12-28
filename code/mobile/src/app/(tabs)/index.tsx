@@ -9,7 +9,7 @@ import { elapsed, pipelineWarningParams, RUN_STATE, runState, STAGES, STATE, sta
 import { colors, font, radius, shadowLift, space, tint } from '../../components/theme';
 import { Badge, Button, Chips, EmptyState, ErrorView, IconName, Loading, PageHeader, RowAction, s, SearchBox, Skeleton } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
-import { roleLabel, when } from '../../lib/format';
+import { when } from '../../lib/format';
 import { PipelineRun, PipelineStep, Row } from '../../lib/types';
 import { useApi } from '../../lib/useApi';
 import { ProviderHome } from '../../components/ProviderHome';
@@ -193,7 +193,7 @@ function Dashboard() {
     <ScrollView style={s.screen} contentContainerStyle={[s.content, { maxWidth: 1480, width: '100%', alignSelf: 'center' }]}
       refreshControl={<RefreshControl refreshing={d.loading && !!d.data} onRefresh={() => reloadAll()} />}>
       {/* header */}
-      <PageHeader eyebrow={`Signed in as ${roleLabel(user?.role)}`} title="Scoping operations"
+      <PageHeader title="Scoping operations"
         subtitle="Site progress, pipeline runs and engineering reviews across your sites." actions={<>
           <Button kind="secondary" icon="rotate-cw" title="Refresh" onPress={() => reloadAll()} />
           <Button kind="secondary" icon="map-pin" title="All sites" onPress={() => router.push('/(tabs)/sites')} />

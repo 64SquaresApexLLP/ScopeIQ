@@ -1,7 +1,7 @@
 // ScopeIQ component library: the building blocks every screen uses. Flat, technical, consistent.
 import { Feather } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, TextStyle, useWindowDimensions, View, ViewStyle } from 'react-native';
+import { ActivityIndicator, Animated, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TextStyle, useWindowDimensions, View, ViewStyle } from 'react-native';
 import { ApiError } from '../lib/api';
 import { settings } from '../lib/config';
 import { formatDatesInText } from '../lib/format';
@@ -83,15 +83,14 @@ export function Divider({ style }: { style?: ViewStyle }) {
   return <View style={[{ height: 1, backgroundColor: colors.border, marginVertical: space(3) }, style]} />;
 }
 
-/** Page title block: optional eyebrow, title, description and right-aligned actions. */
-export function PageHeader({ title, subtitle, eyebrow, actions, children }: { title: string; subtitle?: string; eyebrow?: string; actions?: React.ReactNode; children?: React.ReactNode }) {
+/** Page title block with an optional description and right-aligned actions. */
+export function PageHeader({ title, subtitle, actions, children }: { title: string; subtitle?: string; actions?: React.ReactNode; children?: React.ReactNode }) {
   const { width } = useWindowDimensions();
   const compact = width < 600;
   return (
     <View style={s.pageHeader}>
       <View style={[s.pageHeaderRow, compact && s.pageHeaderCompact]}>
-        <View style={compact ? undefined : s.pageHeading}>
-          {eyebrow ? <Text style={s.eyebrow}>{eyebrow}</Text> : null}
+        <View {...Platform.select({ web: { dataSet: { scopeiqPageHeading: 'true' } } })} style={compact ? undefined : s.pageHeading}>
           <Text accessibilityRole="header" style={[s.pageTitle, compact && s.compactPageTitle]}>{title}</Text>
           {subtitle ? <Text style={s.pageSubtitle}>{subtitle}</Text> : null}
         </View>
@@ -486,7 +485,6 @@ export const s = StyleSheet.create({
   pageTitle: { fontFamily: font.heading, fontSize: 32, lineHeight: 39, fontWeight: '800', color: colors.primary, letterSpacing: -0.8 },
   compactPageTitle: { fontSize: 27, lineHeight: 34, letterSpacing: -0.55 },
   pageSubtitle: { fontFamily: font.family, fontSize: 14, color: colors.muted, lineHeight: 21, marginTop: space(1.5), maxWidth: 720 },
-  eyebrow: { fontFamily: font.family, fontSize: 12, fontWeight: '600', color: colors.accent, marginBottom: space(1.5) },
   body: { fontFamily: font.family, fontSize: 14, color: colors.text, lineHeight: 22 },
   muted: { fontFamily: font.family, fontSize: 13, color: colors.muted, lineHeight: 19 },
   sectionHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: space(3), gap: space(3) },
