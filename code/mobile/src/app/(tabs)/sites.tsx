@@ -3,7 +3,7 @@ import { router, useFocusEffect } from 'expo-router';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { RefreshControl, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { colors, space } from '../../components/theme';
-import { Badge, Button, Card, Chips, Column, ConfirmDialog, DataTable, EmptyState, ErrorView, Icon, IconButton, Loading, PageHeader, s, SearchBox, Select } from '../../components/ui';
+import { Badge, Button, Card, Chips, Column, ConfirmDialog, DataTable, EmptyState, ErrorView, Icon, IconButton, Loading, PageHeader, RowAction, s, SearchBox, Select } from '../../components/ui';
 import { api } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { label, when } from '../../lib/format';
@@ -11,6 +11,7 @@ import { PipelineRun, PipelineStep, Row as R } from '../../lib/types';
 import { mutateApi, useApi } from '../../lib/useApi';
 import { AeSites } from '../../components/AeSites';
 import { ProviderHome } from '../../components/ProviderHome';
+import { pipelineWarningParams } from '../../components/site/pipeline/model';
 
 type RunState = 'NONE' | 'RUNNING' | 'DONE' | 'WARN' | 'STOPPED' | 'FAILED';
 const RUN_STATE: Record<RunState, { text: string; color: string }> = {
@@ -98,6 +99,10 @@ function Sites() {
   }), [all, latest, filter, state, q]);
 
   const open = (sid: string) => router.push({ pathname: '/site/[id]', params: isAe ? { id: sid, tab: 'redlines' } : { id: sid } });
+  const warningAction = (run?: PipelineRun) => {
+    if (run?.STATUS !== 'SUCCEEDED_WITH_WARNINGS' || user?.role === 'RF_ENGINEER') return undefined;
+    return () => router.push({ pathname: '/site/[id]', params: { id: run.SITE_ID, ...pipelineWarningParams(run.RUN_ID) } });
+  };
   const doDelete = async () => {
     const sid = toDelete;
     setToDelete(null);
@@ -122,7 +127,7 @@ function Sites() {
     { key: 'docs', title: 'Documents', flex: 1.2, render: (x) => <Docs item={x} /> },
     { key: 'pipe', title: 'Pipeline', flex: 1.5, render: (x) => {
       const r = latest.get(x.SITE_ID); const st = RUN_STATE[runState(r)];
-      return <View style={{ gap: 4 }}><Badge text={st.text} color={st.color} dot />{r ? <Text style={{ fontSize: 11.5, color: colors.muted }} numberOfLines={1}>{stageText(r)}</Text> : null}</View>;
+      return <View style={{ gap: 4 }}><Badge text={st.text} color={st.color} dot onPress={warningAction(r)} accessibilityHint="Opens the warnings for this pipeline run" />{r ? <Text style={{ fontSize: 11.5, color: colors.muted }} numberOfLines={1}>{stageText(r)}</Text> : null}</View>;
     } },
     { key: 'last', title: 'Last run', width: 130, render: (x) => <Text style={{ fontSize: 12.5, color: latest.get(x.SITE_ID) ? colors.text : colors.faint }}>{latest.get(x.SITE_ID) ? when(latest.get(x.SITE_ID)!.STARTED_AT) : 'Never'}</Text> },
     { key: 'open', title: 'Open findings', width: 124, align: 'right', render: (x) => <Text style={{ fontSize: 13.5, fontWeight: '600', color: x.OPEN_DISCREPANCIES ? colors.danger : colors.faint }}>{x.OPEN_DISCREPANCIES ?? 0}</Text> },
@@ -153,8 +158,10 @@ function Sites() {
       {!sites.data ? <Loading rows={6} /> : narrow ? (
         rows.length === 0 ? <Card><EmptyState icon="map-pin" title="No sites match" text={all.length ? 'Change the search or filters.' : 'No sites are assigned to you.'} /></Card> : rows.map((x) => {
           const r = latest.get(x.SITE_ID); const st = RUN_STATE[runState(r)];
+          const openWarnings = warningAction(r);
           return (
-            <Card key={x.SITE_ID} onPress={() => open(x.SITE_ID)}>
+            <Card key={x.SITE_ID}>
+              <RowAction label={`Open site ${x.SITE_ID}`} onPress={() => open(x.SITE_ID)} />
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space(2) }}>
                 <View style={{ flex: 1 }}>
                   <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>{x.SITE_ID}</Text>
@@ -162,10 +169,10 @@ function Sites() {
                 </View>
                 <Icon name="chevron-right" size={16} />
               </View>
-              <View style={{ flexDirection: 'row', gap: space(2), marginTop: space(3), flexWrap: 'wrap', alignItems: 'center' }}>
-                <Badge text={st.text} color={st.color} dot />
-                {x.STREAM ? <Badge text={x.STREAM} color={colors.neutral} /> : null}
-                {x.OPEN_DISCREPANCIES ? <Badge text={`${x.OPEN_DISCREPANCIES} open findings`} color={colors.danger} /> : null}
+              <View style={{ flexDirection: 'row', gap: space(2), marginTop: space(3), flexWrap: 'wrap', alignItems: 'center', ...(openWarnings ? { zIndex: 2, pointerEvents: 'box-none' } : {}) }}>
+                <Badge text={st.text} color={st.color} dot onPress={openWarnings} accessibilityHint="Opens the warnings for this pipeline run" />
+                {x.STREAM ? <Badge text={x.STREAM} color={colors.neutral} style={{ pointerEvents: 'none' }} /> : null}
+                {x.OPEN_DISCREPANCIES ? <Badge text={`${x.OPEN_DISCREPANCIES} open findings`} color={colors.danger} style={{ pointerEvents: 'none' }} /> : null}
               </View>
               <View style={{ marginTop: space(3) }}><Docs item={x} /></View>
             </Card>

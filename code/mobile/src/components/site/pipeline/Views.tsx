@@ -1,7 +1,7 @@
 // The Pipeline Run workspace views other than Stages: Overview, Documents, Activity and Findings.
 // Each reads only existing endpoints, and only while its tab is open.
 import { router } from 'expo-router';
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Linking, Pressable, Text, View } from 'react-native';
 import { authedUrl } from '../../../lib/api';
 import { when } from '../../../lib/format';
@@ -92,7 +92,20 @@ export function DocumentsView({ run, steps }: { run: PipelineRun; steps: Pipelin
 }
 
 // ------------------------------------------------------------------ Activity
-export function ActivityView({ run, steps, history, currentId, onSelectRun }: { run: PipelineRun; steps: PipelineStep[]; history: PipelineRun[]; currentId: string | null; onSelectRun: (id: string) => void }) {
+export function ActivityView({ run, steps, history, currentId, onSelectRun, warningFocus, scrollToWarning }: {
+  run: PipelineRun; steps: PipelineStep[]; history: PipelineRun[]; currentId: string | null;
+  onSelectRun: (run: PipelineRun) => void; warningFocus: number; scrollToWarning: (warning: View) => void;
+}) {
+  const warning = useRef<View>(null);
+  const hasWarnings = !!run.WARNINGS?.length;
+  useEffect(() => {
+    if (!warningFocus || !hasWarnings) return;
+    const frame = requestAnimationFrame(() => {
+      if (warning.current) scrollToWarning(warning.current);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [run.RUN_ID, hasWarnings, warningFocus, scrollToWarning]);
+
   type Ev = { t: string; title: string; text?: string; state: ReturnType<typeof stageState> | 'INFO'; icon?: IconName };
   const ev: Ev[] = [{ t: run.STARTED_AT, title: 'Run started', text: `Triggered by ${run.TRIGGERED_BY ?? 'system'}`, state: 'INFO', icon: 'play' }];
   steps.forEach((s, i) => {
@@ -102,6 +115,7 @@ export function ActivityView({ run, steps, history, currentId, onSelectRun }: { 
     if (s.status === 'SKIPPED') ev.push({ t: s.finished_at ?? s.started_at ?? run.FINISHED_AT ?? run.STARTED_AT, title: `Stage ${i + 1} skipped: ${meta.title}`, text: s.message, state: st });
     else if (s.finished_at) ev.push({ t: s.finished_at, title: `Stage ${i + 1} ${s.status === 'FAILED' ? 'failed' : 'finished'}: ${meta.title}`, text: s.message, state: st });
   });
+  const warningIndex = hasWarnings ? ev.length : -1;
   for (const w of run.WARNINGS ?? []) ev.push({ t: run.FINISHED_AT ?? run.STARTED_AT, title: 'Warning', text: String(w), state: 'REVIEW' });
   if (run.FINISHED_AT) ev.push({ t: run.FINISHED_AT, title: `Run ${RUN_STATE[runState(run, steps)].label.toLowerCase()}`, text: elapsed(run.STARTED_AT, run.FINISHED_AT), state: 'INFO', icon: 'flag' });
   return (
@@ -111,7 +125,7 @@ export function ActivityView({ run, steps, history, currentId, onSelectRun }: { 
         {ev.map((e, i) => {
           const tone = e.state === 'INFO' ? null : STATE[e.state];
           return (
-            <View key={i} style={{ flexDirection: 'row', gap: space(3) }}>
+            <View key={i} ref={i === warningIndex ? warning : undefined} collapsable={i !== warningIndex} style={{ flexDirection: 'row', gap: space(3) }}>
               <View style={{ alignItems: 'center', width: 28 }}>
                 {tone ? <StageIcon state={e.state as any} icon={e.icon ?? 'circle'} size={24} />
                   : <View style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' }}><Text style={{ fontSize: 9, color: colors.muted }}>•</Text></View>}
@@ -137,7 +151,8 @@ export function ActivityView({ run, steps, history, currentId, onSelectRun }: { 
           const hs = RUN_STATE[runState(h, Array.isArray(h.STEPS) ? h.STEPS : null)];
           const sel = h.RUN_ID === currentId;
           return (
-            <Pressable key={h.RUN_ID} onPress={() => onSelectRun(h.RUN_ID)} accessibilityRole="button" accessibilityState={{ selected: sel }}
+            <Pressable key={h.RUN_ID} onPress={() => onSelectRun(h)} accessibilityRole="button" accessibilityState={{ selected: sel }}
+              accessibilityHint={h.STATUS === 'SUCCEEDED_WITH_WARNINGS' ? 'Opens the warnings for this pipeline run' : undefined}
               style={({ hovered }: any) => ({ paddingHorizontal: space(4), paddingVertical: space(3), borderBottomWidth: i === history.length - 1 ? 0 : 1, borderBottomColor: colors.border, backgroundColor: sel ? colors.soft : hovered ? colors.surfaceAlt : '#fff' })}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                 <Text style={{ fontSize: 12, fontFamily: font.mono, color: colors.text }} numberOfLines={1}>{h.RUN_ID}</Text>

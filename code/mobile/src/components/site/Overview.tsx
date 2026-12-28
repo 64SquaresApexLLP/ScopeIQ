@@ -76,7 +76,7 @@ function InfoCell({ icon, label, value, sub, missing, width, children }: {
   );
 }
 
-function SiteInfo({ d, forProvider }: { d: SiteDetail; forProvider?: boolean }) {
+function SiteInfo({ d, forProvider, onOpenWarnings }: { d: SiteDetail; forProvider?: boolean; onOpenWarnings?: (runId: string) => void }) {
   const st = d.site;
   const run = d.last_run?.[0];
   const [w, setW] = useState(0);
@@ -122,7 +122,12 @@ function SiteInfo({ d, forProvider }: { d: SiteDetail; forProvider?: boolean }) 
         {forProvider ? null : <InfoCell width={cellW} icon="list" label="Current BOM Revision" value={st.CURRENT_BOM_REV} missing="Not available" />}
         {forProvider ? null : (
           <InfoCell width={cellW} icon="play-circle" label="Last Pipeline Run" value={run ? fmtDateTime(run.STARTED_AT) ?? run.STARTED_AT : null} missing="Not run yet">
-            {run?.STATUS ? <View style={{ flexDirection: 'row', marginTop: 4 }}><Badge text={run.STATUS} dot /></View> : null}
+            {run?.STATUS ? (
+              <View style={{ flexDirection: 'row', marginTop: 4 }}>
+                <Badge text={run.STATUS} dot accessibilityHint="Opens the warnings for this pipeline run"
+                  onPress={run.STATUS === 'SUCCEEDED_WITH_WARNINGS' && onOpenWarnings ? () => onOpenWarnings(run.RUN_ID) : undefined} />
+              </View>
+            ) : null}
           </InfoCell>
         )}
       </View>
@@ -391,7 +396,7 @@ function Register({ d, docs, counts, filter, setFilter, onPreview }: {
 }
 
 // ------------------------------------------------------------------ screen
-export function Overview({ d }: { d: SiteDetail; reload: () => void }) {
+export function Overview({ d, onOpenWarnings }: { d: SiteDetail; reload: () => void; onOpenWarnings: (runId: string) => void }) {
   const { can, user } = useAuth();
   const forProvider = user?.role === 'CX_SP' || user?.role === 'RF_ENGINEER';      // same clean site overview as CX SP, without internal pipeline/scoping details
   const st = d.site;
@@ -430,7 +435,7 @@ export function Overview({ d }: { d: SiteDetail; reload: () => void }) {
   if (forProvider) return <SiteInfo d={d} forProvider />;
   return (
     <View style={{ gap: space(4) }}>
-      <SiteInfo d={d} />
+      <SiteInfo d={d} onOpenWarnings={onOpenWarnings} />
       <RevisionCheck d={d} counts={counts} filter={filter} setFilter={setFilter} />
       <Register d={d} docs={docs} counts={counts} filter={filter} setFilter={setFilter}
         onPreview={(x) => setPreviewTarget({ name: x.FILE_NAME, docId: x.DOC_ID, siteId: st.SITE_ID, size: x.SIZE_BYTES })} />

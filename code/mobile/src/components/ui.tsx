@@ -42,6 +42,15 @@ export function Card({ children, style, onPress, padded = true }: { children: Re
   );
 }
 
+/** Gives a row its own click target while leaving room for independent buttons above it. */
+export function RowAction({ label, onPress }: { label: string; onPress: () => void }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
+      style={({ hovered, pressed }: any) => [StyleSheet.absoluteFill, { zIndex: 1, borderRadius: radius.md },
+        (hovered || pressed) && { backgroundColor: `${colors.accent}0A` }]} />
+  );
+}
+
 export function Section({ title, subtitle, right, children, style }: { title: string; subtitle?: string; right?: React.ReactNode; children: React.ReactNode; style?: ViewStyle }) {
   return (
     <View style={[{ marginTop: space(5) }, style]}>
@@ -98,15 +107,27 @@ export function Hero({ title, subtitle, children }: { title: string; subtitle?: 
 }
 
 // ------------------------------------------------------------------ status
-export function Badge({ text, color, dot, icon, style }: { text?: string | null; color?: string; dot?: boolean; icon?: IconName; style?: ViewStyle }) {
+export function Badge({ text, color, dot, icon, style, onPress, accessibilityHint }: {
+  text?: string | null; color?: string; dot?: boolean; icon?: IconName; style?: ViewStyle;
+  onPress?: () => void; accessibilityHint?: string;
+}) {
   if (!text) return null;
   const t = tintFor(color ?? statusColor(text));
-  return (
-    <View style={[s.badge, { backgroundColor: t.bg, borderColor: t.line }, style]}>
+  const badgeStyle = [s.badge, { backgroundColor: t.bg, borderColor: t.line }, style];
+  const content = (
+    <>
       {icon ? <Feather name={icon} size={12} color={t.fg} />
         : dot ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.fg }} /> : null}
       <Text style={[s.badgeText, { color: t.fg }]} numberOfLines={1}>{humanize(text)}</Text>
-    </View>
+    </>
+  );
+  if (!onPress) return <View style={badgeStyle}>{content}</View>;
+  return (
+    <Pressable accessibilityRole="button" accessibilityHint={accessibilityHint}
+      onPress={(event) => { event.stopPropagation(); onPress(); }}
+      style={({ pressed, hovered }: any) => [...badgeStyle, (pressed || hovered) && { borderColor: t.fg }]}>
+      {content}
+    </Pressable>
   );
 }
 export const StatusBadge = (p: { text?: string | null; color?: string }) => <Badge {...p} dot />;
