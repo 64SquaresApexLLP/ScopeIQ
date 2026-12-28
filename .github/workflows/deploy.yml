@@ -186,6 +186,18 @@ jobs:
               Write-Error "Expo web export failed with exit code $LASTEXITCODE"
               exit 1
           }
+
+          # Give the favicon a new URL when its contents change so browsers fetch the updated icon.
+          $favicon = Join-Path $PWD "dist\favicon.ico"
+          $index = Join-Path $PWD "dist\index.html"
+          $html = [System.IO.File]::ReadAllText($index)
+          if ((Test-Path -LiteralPath $favicon) -and $html.Contains('href="/favicon.ico"')) {
+              $hash = (Get-FileHash -LiteralPath $favicon -Algorithm SHA256).Hash.ToLowerInvariant().Substring(0, 12)
+              $versionedIcon = "favicon-$hash.ico"
+              Copy-Item -LiteralPath $favicon -Destination (Join-Path (Split-Path -Parent $favicon) $versionedIcon)
+              [System.IO.File]::WriteAllText($index, $html.Replace('href="/favicon.ico"', ('href="/{0}"' -f $versionedIcon)))
+          }
+
           Write-Host "Frontend build complete. Output in C:\ScopeIQ\code\mobile\dist"
 
       # -------------------------------------------------------------------------
