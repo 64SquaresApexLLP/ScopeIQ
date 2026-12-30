@@ -21,12 +21,12 @@ const SKY = colors.accentLight;
 const web = (style: object) => style as any;   // web-only style keys (transitions, cursor)
 
 const ROLES: { role: string; icon: McIcon }[] = [
-  { role: 'SCOPER', icon: 'hard-hat' },
-  { role: 'AE_ENGINEER', icon: 'math-compass' },
+  { role: 'ADMIN', icon: 'shield-account-outline' },
   { role: 'RF_ENGINEER', icon: 'radio-tower' },
+  { role: 'AE_ENGINEER', icon: 'math-compass' },
+  { role: 'SCOPER', icon: 'hard-hat' },
   { role: 'PROJECT_MANAGER', icon: 'clipboard-check-outline' },
   { role: 'CX_SP', icon: 'handshake-outline' },
-  { role: 'ADMIN', icon: 'shield-account-outline' },
 ];
 
 const FEATURES: { icon: IconName; title: string; text: string }[] = [

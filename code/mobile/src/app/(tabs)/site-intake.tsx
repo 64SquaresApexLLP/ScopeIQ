@@ -3,7 +3,7 @@ import { Redirect } from 'expo-router';
 import React, { useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, radius, space } from '../../components/theme';
-import { Badge, Button, Chips, ErrorView, Loading, PageHeader, s } from '../../components/ui';
+import { Badge, Button, Chips, ErrorView, Icon, IconButton, Loading, PageHeader, s } from '../../components/ui';
 import { api } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { appendDocumentFile } from '../../lib/documentUpload';
@@ -28,8 +28,8 @@ type Intake = {
   updated_at: string;
 };
 
-const TYPES: Record<Kind, { label: string; hint: string }> = {
-  RFDS: { label: 'RFDS', hint: 'Choose an RFDS PDF or Excel workbook. ScopeIQ creates the site when it can read the site ID and required details.' },
+const TYPES: Record<Kind, { label: string; hint?: string }> = {
+  RFDS: { label: 'RFDS' },
   CD: { label: 'Construction drawing', hint: 'Choose a PDF or DXF. ScopeIQ looks for the site ID in the drawing.' },
   MA_SA: { label: 'SA / MA report', hint: 'Choose a structural analysis or mount analysis PDF. A combined report also works.' },
   DRONE: { label: 'Drone survey', hint: 'Add files from one survey. Include the metadata JSON with the site ID alongside the measurements CSV, photos, video, or point cloud.' },
@@ -140,6 +140,10 @@ function IntakeWorkspace({ role, kinds }: { role: string; kinds: Kind[] }) {
   const [error, setError] = useState<Error | null>(null);
   const [notice, setNotice] = useState('');
   const uploads = useApi<Intake[]>(PATH, { pollMs: 10000, keepPolling: items => items.some(item => item.status === 'WAITING_FOR_SITE') });
+  const isRfds = kind === 'RFDS';
+  const hasFiles = files.length > 0;
+  const hint = TYPES[kind].hint;
+  const pickTitle = isRfds ? (hasFiles ? 'Change file' : 'Choose RFDS file') : kind === 'DRONE' ? 'Add survey files' : 'Choose file';
 
   async function pick() {
     setError(null);
@@ -187,12 +191,22 @@ function IntakeWorkspace({ role, kinds }: { role: string; kinds: Kind[] }) {
       <View style={[s.card, styles.stack]}>
         {kinds.length > 1 ? <Chips options={kinds.map(key => ({ key, label: TYPES[key].label }))} value={kind}
           onChange={value => { if (!busy) { setKind(value); setFiles([]); setError(null); setNotice(''); } }} /> : null}
-        <Text style={s.body}>{TYPES[kind].hint}</Text>
-        {files.length ? <Text style={s.muted}>{files.map(file => file.name).join(', ')}</Text> : null}
+        {hint ? <Text style={s.body}>{hint}</Text> : null}
+        {isRfds && hasFiles ? (
+          <View style={styles.selectedFile}>
+            <Icon name="file-text" color={colors.accent} />
+            <Text accessibilityLiveRegion="polite" style={[s.body, styles.fileName]}>{files[0].name}</Text>
+            {!busy ? <IconButton icon="x" label="Clear selected RFDS" onPress={() => { setFiles([]); setError(null); }} /> : null}
+          </View>
+        ) : hasFiles ? <Text style={s.muted}>{files.map(file => file.name).join(', ')}</Text> : null}
         <View style={s.row}>
-          <Button kind="secondary" icon="folder" title={kind === 'DRONE' ? 'Add survey files' : 'Choose file'} disabled={busy} onPress={() => void pick()} />
-          {files.length ? <Button kind="ghost" title="Clear files" disabled={busy} onPress={() => setFiles([])} /> : null}
-          <Button icon="upload-cloud" title={busy ? 'Uploading and checking…' : 'Submit upload'} disabled={busy || !files.length} onPress={() => void submit()} />
+          <Button kind={isRfds && !hasFiles ? 'primary' : 'secondary'} icon="folder" title={pickTitle}
+            disabled={busy} onPress={() => void pick()} />
+          {!isRfds && hasFiles ? <Button kind="ghost" title="Clear files" disabled={busy} onPress={() => setFiles([])} /> : null}
+          {!isRfds || hasFiles ? (
+            <Button icon="upload-cloud" title={busy ? 'Uploading and checking…' : isRfds ? 'Upload RFDS' : 'Submit upload'}
+              disabled={busy || !hasFiles} onPress={() => void submit()} />
+          ) : null}
         </View>
         {notice ? <Text accessibilityLiveRegion="polite" style={s.body}>{notice}</Text> : null}
         {error ? <ErrorView error={error} /> : null}
@@ -216,6 +230,9 @@ export default function SiteIntake() {
 const styles = StyleSheet.create({
   content: { maxWidth: 1000, width: '100%', alignSelf: 'center' },
   stack: { gap: space(3) },
+  selectedFile: { flexDirection: 'row', alignItems: 'center', gap: space(2), padding: space(3), borderWidth: 1,
+    borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surfaceAlt },
+  fileName: { flex: 1, fontWeight: '600' },
   fieldGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: space(3) },
   field: { flexGrow: 1, flexBasis: 205, gap: space(1) },
   fullField: { flexBasis: '100%' },
