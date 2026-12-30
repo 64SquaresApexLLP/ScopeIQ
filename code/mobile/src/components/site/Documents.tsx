@@ -15,7 +15,7 @@ export function Documents({ siteId }: { siteId: string }) {
   if (!d.data) return <Loading />;
   return (
     <View>
-      {can('SCOPER', 'AE_ENGINEER', 'DRONE_VENDOR', 'CX_SP', 'ERICSSON') ? (
+      {can('AE_ENGINEER', 'DRONE_VENDOR', 'CX_SP', 'ERICSSON') ? (
         <Button title="Upload a document" onPress={() => router.push({ pathname: '/upload/[siteId]', params: { siteId } })} />
       ) : null}
       <Section title={`Registered documents (${d.data.documents.length})`}>

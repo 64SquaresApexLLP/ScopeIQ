@@ -19,6 +19,8 @@ from typing import Any
 
 from scopeiq.common.logging import get_logger
 from scopeiq.config import get_settings
+from scopeiq.extract.ma_sa import report_kinds_from_text
+from scopeiq.integrations.sharepoint import detect_doc_type
 
 log = get_logger(__name__)
 
@@ -438,6 +440,8 @@ def inspect_file_against_site(
     new_csv = extract_csv_rows(new_data) if ext == ".csv" else None
     new_json = extract_json_data(new_data) if ext == ".json" else None
     new_pdf = extract_pdf_text(new_data) if ext == ".pdf" else None
+    report_upload = (doc_type if doc_type and doc_type != "AUTO" else detect_doc_type(new_filename)) == "MA_SA"
+    incoming_analyses = report_kinds_from_text(new_pdf or []) if report_upload else ()
     new_text = new_data.decode("utf-8", errors="ignore") if ext in (".txt", ".log", ".md") else None
 
     existing_files = get_existing_site_files(site_id, repo=repo)
@@ -674,6 +678,10 @@ def inspect_file_against_site(
         # PDF
         elif new_pdf is not None and c_ext == ".pdf":
             old_pdf = extract_pdf_text(cand_bytes)
+            if report_upload and not is_same_filename:
+                existing_type = cand.get("doc_type") or detect_doc_type(cand_name)
+                if existing_type != "MA_SA" or not incoming_analyses or incoming_analyses != report_kinds_from_text(old_pdf or []):
+                    continue
             status, additions, added_count = compare_pdf_data(new_pdf, old_pdf)
             if status == "DUPLICATE":
                 return DiffResult(

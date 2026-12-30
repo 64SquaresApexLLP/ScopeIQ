@@ -10,10 +10,11 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from scopeiq.common.errors import ValidationError
+from scopeiq.common.errors import ExtractionError, ValidationError
 from scopeiq.common.ids import file_sha256, stable_id
 from scopeiq.common.logging import get_logger, log_call
 from scopeiq.domain import Document
+from scopeiq.extract.ma_sa import report_kinds
 
 log = get_logger(__name__)
 
@@ -76,9 +77,15 @@ def make_document(site_id: str, path: Path, rel_path: str, *, source: str = "fol
                               details={"file": path.name, "site_id": site_id})
     rev, rank = parse_revision(path.name)
     digest = file_sha256(path)
+    analyses = ()
+    if typ == "MA_SA" and path.suffix.lower() == ".pdf":
+        try:
+            analyses = report_kinds(path)
+        except ExtractionError:
+            pass  # Keep the file in the register so the pipeline can report the unreadable input.
     return Document(doc_id=stable_id("DOC", site_id, rel_path, digest), site_id=site_id, doc_type=typ, file_name=path.name,
                     rel_path=rel_path.replace("\\", "/"), file_format=file_format(path), revision=rev, revision_rank=rank,
-                    file_hash=digest, size_bytes=path.stat().st_size,
+                    file_hash=digest, size_bytes=path.stat().st_size, analysis_kinds=analyses,
                     doc_date=datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).date().isoformat(), source=source)
 
 
@@ -95,15 +102,19 @@ def resolve_current(docs: list[Document]) -> list[Document]:
             keep[d.file_hash] = d
     for d in docs:
         d.status = "CURRENT" if keep[d.file_hash] is d else "DUPLICATE"
-    groups: dict[str, list[Document]] = {}
+    groups: dict[tuple[str, str], list[Document]] = {}
+    versioned = {}
     for d in docs:
         if d.status == "CURRENT" and d.doc_type in ("RFDS", "CD", "MA_SA", "BOM_REV0"):
-            groups.setdefault(d.doc_type, []).append(d)
-    for grp in groups.values():
-        top = max(x.revision_rank for x in grp)
-        for d in grp:
-            if d.revision_rank < top:
-                d.status = "SUPERSEDED"
+            versioned[d.doc_id] = d
+            for kind in d.analysis_kinds or ("",):
+                groups.setdefault((d.doc_type, kind), []).append(d)
+    latest_ids = set()
+    for group in groups.values():
+        top = max(d.revision_rank for d in group)
+        latest_ids.update(d.doc_id for d in group if d.revision_rank == top)
+    for doc_id in versioned.keys() - latest_ids:
+        versioned[doc_id].status = "SUPERSEDED"
     return docs
 
 

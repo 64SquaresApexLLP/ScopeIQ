@@ -4,13 +4,14 @@ import pytest
 from fastapi.testclient import TestClient
 from api.main import app
 from scopeiq.common.context import bind
+from scopeiq.config import reset_settings_cache
 from scopeiq.db.repository import SqliteRepository, get_repository, set_repository, now_iso
 from scopeiq.services.seed import load_reference_tables
 from tests.test_api import login
 
 
 @pytest.fixture
-def test_setup(ref):
+def test_setup(ref, tmp_path, monkeypatch):
     prev = get_repository()
     r = SqliteRepository(":memory:")
     r.init_schema()
@@ -25,15 +26,19 @@ def test_setup(ref):
             "UPDATED_BY": "system"
         }])
 
-    with TestClient(app) as c:
-        yield c, "TXZZ9999"
+    with monkeypatch.context() as settings:
+        settings.setenv("SCOPEIQ__PATHS__UPLOAD_DIR", str(tmp_path / "uploads"))
+        reset_settings_cache()
+        with TestClient(app) as c:
+            yield c, "TXZZ9999"
 
+    reset_settings_cache()
     set_repository(prev)
 
 
 def test_hash_pre_check_and_upload_warning(test_setup):
     client, sid = test_setup
-    h = login(client, "scoper1")
+    h = login(client, "admin")
 
     content = b"%PDF-1.4 unique test drawing content for hash verification"
     digest = hashlib.sha256(content).hexdigest()

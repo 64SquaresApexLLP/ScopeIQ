@@ -10,7 +10,7 @@ from collections import Counter
 from scopeiq.common.logging import get_logger
 from scopeiq.config import get_settings
 from scopeiq.domain import SECTOR_NAMES, ConfigItem, Discrepancy, SiteFacts
-from scopeiq.engine.reconcile import _cls, _present_design
+from scopeiq.engine.reconcile import _cls, _present_design, comparison_families
 from scopeiq.reference.loader import ReferenceData
 
 log = get_logger(__name__)
@@ -242,7 +242,7 @@ class _Log:
 def build_comparisons(facts: SiteFacts, ref: ReferenceData, discs: list[Discrepancy], *, stream: str | None = None) -> list[dict]:
     """The stage 3 comparison log for one site (JSON-ready)."""
     lg = _Log(facts, ref, discs, stream or facts.project.get("stream", "BOM"))
-    scope = get_settings().get("engine.compared_families", None)
+    scope = comparison_families(facts)
     wanted = {"cd_vs_drone": "CD_VS_FIELD", "rfds_vs_cd": "RFDS_VS_CD"}
     for fn in (lg.cd_vs_drone, lg.rfds_vs_cd, lg.others):
         if scope is not None and (fn.__name__ in wanted and wanted[fn.__name__] not in scope or fn.__name__ == "others" and set(scope) <= set(wanted.values())):

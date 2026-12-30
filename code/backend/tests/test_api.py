@@ -217,7 +217,7 @@ def test_files_and_reference(client, api_results):
 
 
 def test_upload_validation(client, api_results):
-    h = login(client, "scoper1")
+    h = login(client, "admin")
     sid = sorted(api_results)[0]
     r = client.post(f"/sites/{sid}/documents/upload", data={"doc_type": "CD"}, files={"file": ("notes.txt", b"x")}, headers=h)
     assert r.status_code == 400
@@ -266,11 +266,14 @@ def test_progress_is_scoped_to_the_service_provider(client, api_results):
 
 def test_background_run_reports_progress(client):
     h = login(client, "scoper1")
-    started = client.post("/pipeline/sites/TXDA1024/start", headers=h).json()
+    url = "/pipeline/sites/TXAD0405/start"
+    response = client.post(url, headers=h)
+    assert response.status_code == 200, response.text
+    started = response.json()
     assert started["status"] == "RUNNING" and started["run_id"].startswith("RUN-")
     first = client.get(f"/pipeline/runs/{started['run_id']}", headers=h).json()
     assert first["STATUS"] in ("RUNNING", "SUCCEEDED", "SUCCEEDED_WITH_WARNINGS") and len(first["STEPS"]) == len(__import__("scopeiq.services.pipeline", fromlist=["STEP_DEFS"]).STEP_DEFS)
-    again = client.post("/pipeline/sites/TXDA1024/start", headers=h).json()          # one run per site at a time
+    again = client.post(url, headers=h).json()          # one run per site at a time
     assert again["run_id"] == started["run_id"] or not again["already_running"]
     done = wait_done(client, h, started["run_id"])
     assert done["STATUS"].startswith("SUCCEEDED") and all(s["status"] == "DONE" for s in done["STEPS"])

@@ -14,6 +14,8 @@ const isCertificateNotice = (n: R) => n.ENTITY_TYPE === 'SCHEDULING'
   && /^(VERIFY_CREW|QUALIFICATIONS|CERTIFICATES_SENT|CERTIFICATE_CHANGES|CERTIFICATE_REPLY):/.test(n.ENTITY_ID ?? '');
 
 function kindOf(n: R): { text: string; color: string; icon: IconName } {
+  if (n.ENTITY_TYPE === 'RFDS_SITE_CREATED') return { text: 'New site from RFDS', color: colors.info, icon: 'file-plus' };
+  if (n.ENTITY_TYPE === 'SITE_READY_FOR_SCOPING') return { text: 'Ready for scoping', color: colors.ok, icon: 'check-circle' };
   if (n.ENTITY_TYPE === 'PIPELINE_RUN') {
     const failed = n.MESSAGE?.includes('FAILED');
     return { text: failed ? 'Pipeline failed' : 'Pipeline finished', color: failed ? colors.danger : n.MESSAGE?.includes('WITH_WARNINGS') ? colors.warn : colors.ok, icon: failed ? 'alert-octagon' : 'check-circle' };
@@ -90,13 +92,22 @@ export default function Inbox() {
   const [unread, setUnread] = useState<'unread' | 'all'>('unread');
   const [informationRequestId, setInformationRequestId] = useState<string | null>(null);
   const limited = user?.role === 'CX_SP' || user?.role === 'AE_ENGINEER';      // these roles see their site page only, never the scoping screens
-  const inbox = useApi<R[]>(`/workflow/inbox?unread_only=${unread === 'unread'}`, user?.role === 'ADMIN'
+  const watchInbox = user?.role === 'ADMIN' || user?.role === 'AE_ENGINEER' || user?.role === 'SCOPER';
+  const inbox = useApi<R[]>(`/workflow/inbox?unread_only=${unread === 'unread'}`, watchInbox
     ? { pollMs: 15_000, keepPolling: () => true }
     : undefined);
   const open = async (n: R) => {
     if (!n.READ_AT) {
       await api.post(`/workflow/inbox/${n.NOTIFICATION_ID}/read`).catch(() => undefined);
       mutateApi('/workflow/inbox');
+    }
+    if (n.ENTITY_TYPE === 'RFDS_SITE_CREATED' && n.SITE_ID) {
+      router.push({ pathname: '/(tabs)/sharepoint', params: { site: n.SITE_ID } });
+      return;
+    }
+    if (n.ENTITY_TYPE === 'SITE_READY_FOR_SCOPING' && n.SITE_ID) {
+      router.push({ pathname: '/site/[id]', params: { id: n.SITE_ID, tab: 'overview' } });
+      return;
     }
     const rfiOrRedline = n.ENTITY_TYPE === 'RFI' || n.ENTITY_TYPE === 'REDLINE';
     const section = n.ENTITY_TYPE === 'RFI' ? 'RFIS' : 'REDLINES';
@@ -159,7 +170,7 @@ export default function Inbox() {
   const list = inbox.data ?? [];
   return (
     <ScrollView style={s.screen} contentContainerStyle={[s.content, { maxWidth: 1100, width: '100%', alignSelf: 'center' }]} refreshControl={<RefreshControl refreshing={inbox.loading} onRefresh={inbox.reload} />}>
-      <PageHeader title="Inbox" subtitle="Notifications for your role: pipeline results, findings, redlines and RFIs."
+      <PageHeader title="Inbox" subtitle="Site handoffs, pipeline results, findings, redlines and RFIs for your role."
         actions={unread === 'unread' && list.length ? <Button small kind="secondary" icon="check" title="Mark all as read" onPress={markAll} /> : undefined} />
       <View style={{ marginBottom: space(3) }}>
         <Chips value={unread} onChange={setUnread} options={[{ key: 'unread', label: 'Unread', count: unread === 'unread' ? list.length : undefined }, { key: 'all', label: 'All' }]} />
@@ -169,6 +180,8 @@ export default function Inbox() {
         <Card padded={false} style={{ overflow: 'hidden' }}>
           {!list.length ? <EmptyState icon="inbox" title={unread === 'unread' ? 'You are all caught up' : 'No notifications'} text="New notifications for your role appear here." /> : list.map((n, i) => {
             const k = kindOf(n);
+            const isReady = n.ENTITY_TYPE === 'SITE_READY_FOR_SCOPING';
+            const action = isReady ? 'Review documents' : n.ENTITY_TYPE === 'RFDS_SITE_CREATED' ? 'Upload drawings and reports' : null;
             return (
               <ListItem key={n.NOTIFICATION_ID} icon={k.icon} iconColor={k.color} dim={!!n.READ_AT} last={i === list.length - 1} onPress={() => open(n)}
                 title={<View style={{ flexDirection: 'row', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -176,7 +189,8 @@ export default function Inbox() {
                   {n.SITE_ID ? <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.accent }}>{n.SITE_ID}</Text> : null}
                   {!n.READ_AT ? <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent }} /> : null}
                 </View>}
-                subtitle={n.MESSAGE ? formatDatesInText(n.MESSAGE) : undefined} meta={when(n.CREATED_AT)} />
+                subtitle={isReady ? <Text style={s.body}>{n.MESSAGE}</Text> : n.MESSAGE ? formatDatesInText(n.MESSAGE) : undefined}
+                meta={action ? <Muted>{action} · {when(n.CREATED_AT)}</Muted> : when(n.CREATED_AT)} />
             );
           })}
         </Card>

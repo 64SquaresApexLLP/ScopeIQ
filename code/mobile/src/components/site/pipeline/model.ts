@@ -103,8 +103,8 @@ export function stageSummary(st: PipelineStep): string {
 /** Required documents for stage 1, checked against the document types the step registered. */
 export const REQUIRED_DOCS: { label: string; anyOf: string[] }[] = [
   { label: 'Construction drawing (CD)', anyOf: ['CD'] },
-  { label: 'Drone orbit video', anyOf: ['DRONE_VIDEO'] },
-  { label: 'Drone vendor CSV or point cloud', anyOf: ['DRONE_VENDOR', 'DRONE_POINTCLOUD'] },
+  { label: 'RF data sheet (RFDS)', anyOf: ['RFDS'] },
+  { label: 'Mount and structural analysis (MA/SA)', anyOf: ['MA_SA'] },
 ];
 
 export interface IoItem { label: string; detail?: string; status?: string; statusColor?: string; icon?: IconName; href?: string }

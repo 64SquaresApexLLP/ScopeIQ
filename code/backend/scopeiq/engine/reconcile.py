@@ -38,6 +38,16 @@ def _name(ref: ReferenceData, key: str | None) -> str:
     return ref.catalog.get(key).model if key and key in ref.catalog else (key or "unknown")
 
 
+def comparison_families(facts: SiteFacts) -> set[str] | None:
+    configured = get_settings().get("engine.compared_families", None)
+    if configured is None:
+        return None
+    families = set(configured)
+    if "CD_VS_FIELD" in families and not facts.field_items:
+        families.add("RFDS_VS_CD")
+    return families
+
+
 class Ctx:
     def __init__(self, facts: SiteFacts, ref: ReferenceData, stream: str):
         self.f, self.ref, self.stream = facts, ref, stream
@@ -47,8 +57,7 @@ class Ctx:
         self.tol_rc = float(st.get("engine.rad_center_tolerance_ft", 2))
         self.tol_route = float(st.get("engine.route_tolerance_ft", 10))
         self.threshold = float(st.get("engine.extraction_confidence_threshold", 0.8))
-        scope = st.get("engine.compared_families", None)
-        self.families = set(scope) if scope is not None else None
+        self.families = comparison_families(facts)
 
     def add(self, rule_id: str, title: str, description: str, *, sector=None, position=None, key=None, expected=None, found=None,
             governing: str = "", sources=(), bom_impact: str = "", evidence=(), confidence: float = 1.0, sheet: str | None = None) -> Discrepancy | None:

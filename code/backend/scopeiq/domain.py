@@ -46,9 +46,10 @@ class Document:
     doc_date: str = ""
     status: str = "REGISTERED"   # REGISTERED | CURRENT | SUPERSEDED | DUPLICATE
     source: str = "folder"
+    analysis_kinds: tuple[str, ...] = ()  # MA and SA can be separate reports with independent revisions.
 
     def to_row(self) -> dict:
-        return {k.upper(): v for k, v in asdict(self).items()}
+        return {k.upper(): v for k, v in asdict(self).items() if k != "analysis_kinds"}
 
 
 @dataclass

@@ -11,8 +11,8 @@ from pathlib import Path
 from scopeiq.common.context import bind
 from scopeiq.common.errors import AppError, ErrorRecorder, ExtractionError, MissingDataError
 from scopeiq.common.logging import get_logger, log_call
-from scopeiq.config import get_settings
-from scopeiq.domain import SectorInfo, SiteFacts
+from scopeiq.config import Settings, get_settings
+from scopeiq.domain import Document, SectorInfo, SiteFacts
 from scopeiq.extract import bom_rev0, cd, drone, ma_sa, rfds, video
 from scopeiq.extract.registry import register_site_folder
 from scopeiq.extract.sitetracker import SiteTracker
@@ -61,7 +61,7 @@ def build_site_facts(site_dir: Path, ref: ReferenceData, *, sitetracker: SiteTra
         doc_paths: dict = {}
         facts.documents = register_site_folder(site_dir, site_id, upload_dir=Path(st.path("paths.upload_dir")) / site_id, paths=doc_paths)
         facts.site["doc_paths"] = {k: str(v) for k, v in doc_paths.items()}
-        _require_documents(facts, st)
+        require_documents(site_id, facts.documents, st)
         if on_ingested:
             on_ingested(facts)
         path = lambda d: doc_paths.get(d.doc_id) or _abs(site_dir, d.rel_path)  # noqa: E731
@@ -104,7 +104,7 @@ def build_site_facts(site_dir: Path, ref: ReferenceData, *, sitetracker: SiteTra
                     facts.trunks["CD"] = r.trunk
                 facts.site["cd_scope_lines"] = r.scope_lines
                 facts.site["cd_jumpers"] = r.jumpers
-            if not (r and r.items):                       # the CD is one of the two sources every comparison needs
+            if not (r and r.items):                       # every comparison uses the CD
                 raise ExtractionError(f"The CD drawing for {site_id} could not be read: {_why(facts, r, 'cd')}. Nothing was compared.",
                                       details={"site_id": site_id, "source": "CD"})
 
@@ -151,10 +151,12 @@ def build_site_facts(site_dir: Path, ref: ReferenceData, *, sitetracker: SiteTra
                 _merge_sectors(facts, sectors)
                 if trunk:
                     facts.trunks["FIELD"] = trunk
-        if (vend or cloud) and not facts.field_items:     # the drone survey is the other source every comparison needs
+        if (vend or cloud) and not facts.field_items:
             reason = _why(facts, None, "field_model", "pointcloud", "drone_vendor")
-            raise ExtractionError(f"The drone survey data for {site_id} could not be read: {reason}. Nothing was compared.",
-                                  details={"site_id": site_id, "source": "DRONE"})
+            if _required(st, "DRONE_VENDOR") or _required(st, "DRONE_POINTCLOUD"):
+                raise ExtractionError(f"The drone survey data for {site_id} could not be read: {reason}. Nothing was compared.",
+                                      details={"site_id": site_id, "source": "DRONE"})
+            facts.warnings.append(f"Drone survey data could not be used. {reason}. The pipeline will compare the RFDS and CD.")
         vid = next((x for x in facts.documents if x.doc_type == "DRONE_VIDEO" and x.status == "CURRENT"), None)
         if vid and evidence_dir:
             meta = next((x for x in facts.documents if x.doc_type == "DRONE_META" and x.status == "CURRENT"), None)
@@ -184,20 +186,22 @@ def _required(st, doc_type: str) -> bool:
     return any(doc_type in str(g).split("|") for g in st.get("engine.required_documents", []) or [])
 
 
-def _require_documents(facts: SiteFacts, st) -> None:
-    """Stage 1: the site's folder must hold every required document (a group written A|B needs at least one of them), else the run stops."""
-    have = {x.doc_type for x in facts.documents if x.status == "CURRENT"}
-    missing = [" or ".join(LABELS.get(t, t) for t in str(g).split("|")) for g in st.get("engine.required_documents", []) or []
-               if not have & set(str(g).split("|"))]
+def require_documents(site_id: str, documents: list[Document], st: Settings) -> None:
+    """Require current documents for both pipeline start and ingest. A|B requires either document type."""
+    required = st.get("engine.required_documents", []) or []
+    current_docs = [d for d in documents if d.status == "CURRENT"]
+    have = {d.doc_type for d in current_docs}
+    missing = [" or ".join(LABELS.get(t, t) for t in str(g).split("|")) for g in required
+               if g != "MA_SA" and not have & set(str(g).split("|"))]
+    if "MA_SA" in required:
+        analyses = {kind for d in current_docs if d.doc_type == "MA_SA" for kind in d.analysis_kinds}
+        labels = {"MA": "mount analysis (MA)", "SA": "structural analysis (SA)"}
+        missing.extend(labels[kind] for kind in sorted(ma_sa.REQUIRED_KINDS - analyses))
     if missing:
-        needed = ", ".join(" or ".join(LABELS.get(t, t) for t in str(g).split("|")) for g in st.get("engine.required_documents", []) or [])
-        if not facts.documents:
-            msg = (f"No documents found for site {facts.site_id}. Please upload the required documents ({needed}) to the site's SharePoint folder, "
-                   "then run the pipeline again.")
-        else:
-            msg = (f"Required documents missing for site {facts.site_id}: {'; '.join(missing)}. "
-                   "Please upload them to the site's SharePoint folder, then run the pipeline again.")
-        raise MissingDataError(msg, details={"site_id": facts.site_id, "missing": missing})
+        reason = "Required documents missing" if documents else "No documents found"
+        msg = (f"{reason} for site {site_id}. Upload {', '.join(missing)} to the site's SharePoint folder, "
+               "then run the pipeline again.")
+        raise MissingDataError(msg, details={"site_id": site_id, "missing": missing})
 
 
 def _why(facts: SiteFacts, result, *steps: str) -> str:

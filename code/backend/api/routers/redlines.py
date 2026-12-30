@@ -347,7 +347,7 @@ def create_rfi(body: dict, user: dict = Depends(require("SCOPER", "REVIEWER", "A
 
 
 @router.post("/rfis/{rfi_id}/attachments")
-async def attach_rfi_proof(rfi_id: str, file: UploadFile = File(...), user: dict = Depends(require("SCOPER", "REVIEWER", "ADMIN"))):
+async def attach_rfi_proof(rfi_id: str, file: UploadFile = File(...), user: dict = Depends(require("REVIEWER", "ADMIN"))):
     """Attach a proof document or image to an RFI."""
     import uuid
     row = repo().get("CORE.RFI", RFI_ID=rfi_id)
@@ -357,7 +357,7 @@ async def attach_rfi_proof(rfi_id: str, file: UploadFile = File(...), user: dict
     data = await file.read()
     if not data:
         raise ValidationError("Attached file is empty")
-    out_dir = get_settings().output_dir / "sites" / site_id / "rfi_proofs" / rfi_id
+    out_dir = get_settings().path("paths.output_dir") / "sites" / site_id / "rfi_proofs" / rfi_id
     out_dir.mkdir(parents=True, exist_ok=True)
     dest = out_dir / name
     dest.write_bytes(data)

@@ -29,6 +29,7 @@ function useNavItems(): NavItem[] {
   }
   if (user?.role === 'RF_ENGINEER') {
     items.push({ name: 'sites', href: '/(tabs)/sites', icon: 'map-pin', label: 'Sites' });
+    items.push({ name: 'site-intake', href: '/(tabs)/site-intake', icon: 'file-plus', label: 'Upload RFDS' });
     items.push({ name: 'inbox', href: '/(tabs)/inbox', icon: 'inbox', label: 'Inbox' });
     return items;
   }
@@ -125,7 +126,9 @@ function SidebarFooter({ compact }: { compact?: boolean }) {
 
 function Bell() {
   const { user } = useAuth();
-  const inbox = useApi<any[]>(user ? '/workflow/inbox?limit=99' : null);
+  const watchInbox = user?.role === 'AE_ENGINEER' || user?.role === 'SCOPER';
+  const inbox = useApi<any[]>(user ? '/workflow/inbox?limit=99' : null,
+    watchInbox ? { pollMs: 30_000, keepPolling: () => true } : undefined);
   if (!user) return null;
   const n = inbox.data?.length ?? 0;
   return (

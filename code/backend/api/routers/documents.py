@@ -12,17 +12,21 @@ from fastapi.responses import FileResponse
 from api.deps import AE_FILE_TYPES, check_document_access, check_site_scope, current_user, provider_drawings, repo, require
 from scopeiq.common.audit import AuditTrail
 from scopeiq.common.errors import Conflict, NotFound, ValidationError
+from scopeiq.common.logging import get_logger
 from scopeiq.config import get_settings
 from scopeiq.db.repository import now_iso
 from scopeiq.extract.registry import classify
 from scopeiq.services.document_compare import inspect_file_against_site
+from scopeiq.services.document_handoff import notify_scoper_if_ready, should_register_scoping_package
 
 router = APIRouter(tags=["documents"])
+log = get_logger(__name__)
 
 # document type chosen in the app -> sub-folder (same layout as the site folders)
 UPLOAD_FOLDERS = {"RFDS": "rfds", "CD": "cds", "MA_SA": "ma_sa", "BOM_REV0": "bom", "DRONE_META": "drone", "DRONE_VENDOR": "drone",
                   "DRONE_POINTCLOUD": "drone", "DRONE_IMAGE": "drone/imagery", "DRONE_VIDEO": "drone/video"}
 MAX_BYTES = 400 * 1024 * 1024
+document_uploader = require("AE_ENGINEER", "DRONE_VENDOR", "CX_SP", "ERICSSON", "RF_ENGINEER")
 
 
 @router.get("/sites/{site_id}/documents")
@@ -32,7 +36,8 @@ def list_documents(site_id: str, user: dict = Depends(current_user)):
     if user["role"] == "AE_ENGINEER":
         docs = [d for d in docs if d.get("DOC_TYPE") in AE_FILE_TYPES]
     uploads = [] if user["role"] == "CX_SP" else repo().select("CORE.UPLOAD", {"SITE_ID": site_id}, order_by="UPLOADED_AT")
-    return {"documents": docs, "uploads": uploads, "upload_types": list(UPLOAD_FOLDERS)}
+    upload_types = [] if user["role"] == "SCOPER" else list(UPLOAD_FOLDERS)
+    return {"documents": docs, "uploads": uploads, "upload_types": upload_types}
 
 
 @router.get("/sites/{site_id}/documents/check-hash")
@@ -59,7 +64,7 @@ def check_hash(site_id: str, hash: str, user: dict = Depends(current_user)):
 
 @router.post("/sites/{site_id}/documents/check-content")
 async def check_content(site_id: str, file: UploadFile = File(...), doc_type: str | None = Form(default=None),
-                        user: dict = Depends(current_user)):
+                        user: dict = Depends(document_uploader)):
     """Pre-upload content inspection: checks whether the file has new data, duplicate data, or updated data with new additions."""
     repo().get("CORE.SITE", SITE_ID=site_id)
     name = Path(file.filename or "").name
@@ -87,7 +92,7 @@ async def upload(site_id: str, doc_type: str = Form(...), file: UploadFile = Fil
                  confirm_update: bool = Form(default=False),
                  replace_file: str | None = Form(default=None),
                  action: str | None = Form(default=None),
-                 user: dict = Depends(require("SCOPER", "AE_ENGINEER", "DRONE_VENDOR", "CX_SP", "ERICSSON", "RF_ENGINEER"))):
+                 user: dict = Depends(document_uploader)):
     repo().get("CORE.SITE", SITE_ID=site_id)
     if user.get("role") == "AE_ENGINEER":
         from scopeiq.common.errors import PermissionDenied
@@ -246,6 +251,16 @@ async def upload(site_id: str, doc_type: str = Form(...), file: UploadFile = Fil
         site_id=site_id,
         source="api",
     )
+
+    if not is_dup:
+        try:
+            r = repo()
+            if should_register_scoping_package(r, site_id):
+                from api.routers.sharepoint import sync_site_documents_to_db
+
+                notify_scoper_if_ready(r, site_id, sync_site_documents_to_db(site_id, r))
+        except Exception:
+            log.exception("Could not check the scoping handoff for %s", site_id)
 
     pipeline_run = None
     has_prior_run = bool(repo().select("CORE.PIPELINE_RUN", {"SITE_ID": site_id}))

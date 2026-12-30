@@ -255,8 +255,9 @@ def test_stage_1_stops_when_the_site_folder_has_no_documents(tmp_path, ref):
         build_site_facts(site, ref)
 
 
-@pytest.mark.parametrize("folder,label", [("drone/video", "drone orbit video"), ("cds", "CD drawing")])
-def test_stage_1_names_the_required_document_that_is_missing(tmp_path, ref, folder, label):
+@pytest.mark.parametrize("folder,missing", [("rfds", ["RFDS"]), ("cds", ["CD drawing"]),
+                                           ("ma_sa", ["mount analysis (MA)", "structural analysis (SA)"])])
+def test_stage_1_names_the_required_document_that_is_missing(tmp_path, ref, folder, missing):
     import shutil
 
     from scopeiq.common.errors import MissingDataError
@@ -264,38 +265,61 @@ def test_stage_1_names_the_required_document_that_is_missing(tmp_path, ref, fold
 
     site = _site_copy(tmp_path)
     shutil.rmtree(site / folder)
-    with pytest.raises(MissingDataError, match=label):
+    with pytest.raises(MissingDataError) as exc:
+        build_site_facts(site, ref)
+    assert exc.value.details["missing"] == missing
+
+
+def test_stage_1_requires_both_analyses(tmp_path, ref):
+    from reportlab.pdfgen import canvas
+    from scopeiq.common.errors import MissingDataError
+    from scopeiq.engine.facts import build_site_facts
+
+    site = tmp_path / "TXZZ9999"
+    for filename in ("rfds/RFDS_R1.xlsx", "cds/CD_REV1.pdf", "ma_sa/MA_R2.pdf"):
+        (site / filename).parent.mkdir(parents=True, exist_ok=True)
+    (site / "rfds/RFDS_R1.xlsx").write_bytes(b"RFDS placeholder")
+    (site / "cds/CD_REV1.pdf").write_bytes(b"Drawing placeholder")
+    pdf = canvas.Canvas(str(site / "ma_sa/MA_R2.pdf"))
+    pdf.drawString(60, 800, "Mount Analysis Summary")
+    pdf.save()
+    with pytest.raises(MissingDataError, match="structural analysis"):
         build_site_facts(site, ref)
 
 
-@pytest.mark.parametrize("source,label", [("cd", "CD drawing"), ("drone", "drone survey data")])
-def test_stage_2_stops_when_a_source_cannot_be_read(tmp_path, ref, source, label):
-    """An unreadable CD or drone file must stop the run: carrying on would compare against nothing and report a clean site."""
+def test_stage_2_stops_when_the_cd_cannot_be_read(tmp_path, ref):
     from scopeiq.common.errors import ExtractionError
     from scopeiq.engine.facts import build_site_facts
 
     site = _site_copy(tmp_path)
-    broken = list((site / "cds").glob("*")) if source == "cd" else [p for p in (site / "drone").glob("*") if p.suffix.lower() in (".laz", ".csv")]
+    broken = list((site / "cds").glob("*"))
     assert broken
     for p in broken:
         p.write_bytes(b"not a real file")
-    with pytest.raises(ExtractionError, match=label):
+    with pytest.raises(ExtractionError, match="CD drawing"):
         build_site_facts(site, ref)
 
 
 def test_stage_2_reports_a_blocked_pointcloud_decoder(tmp_path, ref, monkeypatch):
     import builtins
 
-    from scopeiq.common.errors import ExtractionError
+    from reportlab.pdfgen import canvas
     from scopeiq.domain import ConfigItem
     from scopeiq.engine.facts import build_site_facts
     from scopeiq.extract import cd
 
     site = tmp_path / "TXZZ9999"
-    for filename in ("cds/CD_REV1.pdf", "drone/survey.laz", "drone/video/orbit.mp4"):
+    for filename in ("rfds/RFDS_R1.xlsx", "cds/CD_REV1.pdf", "drone/survey.laz"):
         path = site / filename
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(filename.encode())
+    report = site / "ma_sa/MA_SA_R1.pdf"
+    report.parent.mkdir()
+    pdf = canvas.Canvas(str(report))
+    for title in ("Mount Analysis Summary", "Structural Analysis Summary"):
+        pdf.drawString(60, 800, title)
+        pdf.showPage()
+    pdf.save()
     item = ConfigItem(site.name, "CD", "A", 1, "pipe", "PIPE", "Mount pipe", "Existing")
     monkeypatch.setattr(cd, "extract_cd", lambda *args, **kwargs: cd.CdResult(items=[item]))
 
@@ -307,6 +331,8 @@ def test_stage_2_reports_a_blocked_pointcloud_decoder(tmp_path, ref, monkeypatch
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", import_module)
-    with pytest.raises(ExtractionError, match=r"Point cloud survey\.laz unreadable: .*Application Control policy"):
-        build_site_facts(site, ref)
+    facts = build_site_facts(site, ref)
+    assert not facts.field_items
+    assert any("Application Control policy" in warning for warning in facts.warnings)
+    assert any("compare the RFDS and CD" in warning for warning in facts.warnings)
 

@@ -6,6 +6,7 @@ page 2 = SA summary (result, controlling member capacity). Pages are recognised 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
 
 from scopeiq.common.logging import get_logger, log_call
@@ -21,6 +22,25 @@ MOD_RE = re.compile(r"^\s*(Alpha|Beta|Gamma|Delta|Site)\s{2,}(.+?)\s{2,}(\d+)\s*
 LOAD_RE = re.compile(r"^\s*(Alpha|Beta|Gamma|Delta)\s{2,}(\d)\s{2,}(.+?)\s{2,}(Retain|Add|Remove|Existing)\s{2,}(\d+(?:\.\d+)?)\s*$")
 KIT_RE = re.compile(r"\(([A-Z]{2,5}-\d+)\)")
 ACTION = {"Retain": "Existing", "Existing": "Existing", "Add": "New", "Remove": "Remove"}
+REQUIRED_KINDS = frozenset({"MA", "SA"})
+
+
+def _report_kind(text: str) -> str | None:
+    head = text.strip()[:200].upper()
+    if "MOUNT ANALYSIS" in head:
+        return "MA"
+    if "STRUCTURAL ANALYSIS" in head:
+        return "SA"
+    return None
+
+
+def report_kinds(path: Path) -> tuple[str, ...]:
+    """Identify which analyses the report actually contains."""
+    return report_kinds_from_text(pdf_pages_text(path))
+
+
+def report_kinds_from_text(pages: Iterable[str]) -> tuple[str, ...]:
+    return tuple(sorted({kind for text in pages if (kind := _report_kind(text))}))
 
 
 def _pct(v: str | None) -> float | None:
@@ -66,10 +86,10 @@ def _parse_page(text: str, kind: str, site_id: str, doc_id: str, page: int, cata
 def extract_ma_sa(path: Path, *, site_id: str, doc_id: str, catalog: Catalog) -> tuple[AnalysisResult | None, AnalysisResult | None, list[ExtractedField]]:
     ma = sa = None
     for i, text in enumerate(pdf_pages_text(path), start=1):
-        head = text.strip()[:200].upper()
-        if "MOUNT ANALYSIS" in head:
+        kind = _report_kind(text)
+        if kind == "MA":
             ma = _parse_page(text, "MA", site_id, doc_id, i, catalog)
-        elif "STRUCTURAL ANALYSIS" in head:
+        elif kind == "SA":
             sa = _parse_page(text, "SA", site_id, doc_id, i, catalog)
     fields = []
     for r in (ma, sa):
