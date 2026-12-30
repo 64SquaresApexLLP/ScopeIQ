@@ -12,12 +12,15 @@ from fastapi.responses import FileResponse
 from api.deps import AE_FILE_TYPES, check_document_access, check_site_scope, current_user, provider_drawings, repo, require
 from scopeiq.common.audit import AuditTrail
 from scopeiq.common.errors import Conflict, NotFound, ValidationError
+from scopeiq.common.logging import get_logger
 from scopeiq.config import get_settings
 from scopeiq.db.repository import now_iso
 from scopeiq.extract.registry import classify
 from scopeiq.services.document_compare import inspect_file_against_site
+from scopeiq.services.document_handoff import notify_scoper_if_ready, should_register_scoping_package
 
 router = APIRouter(tags=["documents"])
+log = get_logger(__name__)
 
 # document type chosen in the app -> sub-folder (same layout as the site folders)
 UPLOAD_FOLDERS = {"RFDS": "rfds", "CD": "cds", "MA_SA": "ma_sa", "BOM_REV0": "bom", "DRONE_META": "drone", "DRONE_VENDOR": "drone",
@@ -246,6 +249,16 @@ async def upload(site_id: str, doc_type: str = Form(...), file: UploadFile = Fil
         site_id=site_id,
         source="api",
     )
+
+    if not is_dup:
+        try:
+            r = repo()
+            if should_register_scoping_package(r, site_id):
+                from api.routers.sharepoint import sync_site_documents_to_db
+
+                notify_scoper_if_ready(r, site_id, sync_site_documents_to_db(site_id, r))
+        except Exception:
+            log.exception("Could not check the scoping handoff for %s", site_id)
 
     pipeline_run = None
     has_prior_run = bool(repo().select("CORE.PIPELINE_RUN", {"SITE_ID": site_id}))

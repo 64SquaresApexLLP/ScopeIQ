@@ -93,7 +93,9 @@ export default function Home() {
     return (
       <View style={[s.screen, { flex: 1 }]}>
         <View style={[s.content, { maxWidth: 960, width: '100%', alignSelf: 'center' }]}>
-          <EmptyState icon="radio" title="RF Engineer" text="No role permissions have been assigned to this persona yet." />
+          <PageHeader title="RF Engineer" actions={
+            <Button icon="upload-cloud" title="Upload RFDS" onPress={() => router.push('/(tabs)/site-intake')} />
+          } />
         </View>
       </View>
     );
@@ -198,6 +200,7 @@ function Dashboard() {
           <Button kind="secondary" icon="rotate-cw" title="Refresh" onPress={() => reloadAll()} />
           <Button kind="secondary" icon="map-pin" title="All sites" onPress={() => router.push('/(tabs)/sites')} />
           {can('ADMIN') ? <Button icon="upload-cloud" title="Add documents" onPress={() => router.push('/(tabs)/sharepoint')} /> : null}
+          {can('SCOPER', 'AE_ENGINEER') ? <Button kind="secondary" icon="file-plus" title="Site document intake" onPress={() => router.push('/(tabs)/site-intake')} /> : null}
         </>} />
       {d.error ? <ErrorView error={d.error} onRetry={d.reload} /> : null}
 

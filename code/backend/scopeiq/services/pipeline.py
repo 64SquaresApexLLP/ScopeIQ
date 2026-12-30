@@ -38,7 +38,7 @@ from scopeiq.engine.proof import Proof, attach_proofs, read_stills, remove_proof
 from scopeiq.bom.design_stage import design_items, read_design_documents
 from scopeiq.bom.engine import generate as generate_bom_lines
 from scopeiq.bom.export import write_bom_workbook
-from scopeiq.bom.rulebook import load_rulebook
+from scopeiq.bom.rulebook import Rulebook, load_rulebook
 from scopeiq.engine.redlines import decide, draft_redlines_and_rfis
 from scopeiq.engine.revisions import build_rev1, validate_rev0
 from scopeiq.extract.sitetracker import SiteTracker
@@ -244,6 +244,7 @@ class PipelineService:
         with bind(site_id=site_id, component="pipeline"):
             try:
                 self._clear_design_outputs(site_id)               # a run shows only what it produced itself, never an earlier run's design or BOM
+                prepared_design = None
 
                 def ingested(f):          # documents are registered: Ingest is done, the extractors start
                     prog.finish("INGEST", f"{len(f.documents)} document(s) registered", _count(d.doc_type for d in f.documents))
@@ -252,6 +253,8 @@ class PipelineService:
                 with prog.step("INGEST"):
                     facts = build_site_facts(site_dir, self.ref, sitetracker=self.sitetracker, evidence_dir=self.output_dir / "evidence",
                                              on_ingested=ingested)
+                    if not facts.field_items and stage_on("DESIGN"):
+                        prepared_design = self._read_design(facts)
                     review = sum(1 for x in facts.fields if x.needs_review)
                     cmp_records = self._store_extracted_comparison_values(run_id, facts)
                     prog.finish("EXTRACT", f"{len(facts.fields)} value(s) read, {len(cmp_records)} comparison record(s) extracted, {review} need review",
@@ -281,8 +284,9 @@ class PipelineService:
                 if stage_on("DESIGN"):
                     live = [d for d in discs if d.status not in ("DISMISSED", "RESOLVED", "CLOSED")]       # mismatches stage 3 found that nobody has settled
                     open_items = max(len(live), (decision.redline_count + decision.rfi_count) if decision else 0)
-                    if open_items:                          # the CD and the drone survey still disagree: that has to be solved before the design is priced
-                        why = (f"Pipeline stopped after stage 4: {len(live)} mismatch(es) between the CD and the drone survey need to be resolved "
+                    if open_items:
+                        compared = "the CD and the drone survey" if facts.field_items else "the RFDS and the CD"
+                        why = (f"Pipeline stopped after stage 4: {len(live)} mismatch(es) between {compared} need to be resolved "
                                f"({decision.redline_count if decision else 0} redline(s), {decision.rfi_count if decision else 0} RFI(s)). Stages 5 and 6 run only "
                                "once there is nothing left to resolve; run the pipeline again after the redlines are done.")
                         prog.skip("DESIGN", why)
@@ -291,7 +295,7 @@ class PipelineService:
                     else:
                         rb, final_m = None, None
                         with prog.step("DESIGN"):
-                            rb, final_m, docs = self._design_stage(run_id, facts)
+                            rb, final_m, docs = self._design_stage(run_id, facts, prepared_design)
                             prog.finish("DESIGN", f"{len(final_m.devices)} equipment item(s) and {len(final_m.ma_mods)} mount change(s) read from "
                                         f"{sum(1 for d in docs if d['status'] != 'MISSING')} document(s)",
                                         {"items": len(final_m.devices), "mount_changes": len(final_m.ma_mods), "documents": len(docs)})
@@ -399,11 +403,16 @@ class PipelineService:
         bom_revisions.clear_draft(self.repo, site_id, current().user_id or "system")     # a revision the service provider has seen is never touched
         shutil.rmtree(self.output_dir / "sites" / site_id / "bom", ignore_errors=True)
 
-    def _design_stage(self, run_id: str, facts: SiteFacts):
-        """Stage 5: read the RFDS and the MA/SA report, build the site's final design, store it as design items."""
+    @staticmethod
+    def _read_design(facts: SiteFacts) -> tuple[Rulebook, list[dict]]:
         st = get_settings()
         rb = load_rulebook()                                           # the catalog the models are matched against, from the Excel file, read now
-        docs = read_design_documents(facts, rb.catalog, list(st.get("engine.required_design_documents", ["RFDS"]) or []))
+        docs = read_design_documents(facts, rb.catalog, list(st.get("engine.required_design_documents", ["RFDS", "MA_SA"]) or []))
+        return rb, docs
+
+    def _design_stage(self, run_id: str, facts: SiteFacts, prepared: tuple[Rulebook, list[dict]] | None = None):
+        """Build the final design using the reports read in this run."""
+        rb, docs = prepared if prepared is not None else self._read_design(facts)
         ref = dataclasses.replace(self.ref, catalog=rb.catalog)
         m = build_model(facts, ref, FINAL, None)
         rows = design_items(m, rb, run_id)

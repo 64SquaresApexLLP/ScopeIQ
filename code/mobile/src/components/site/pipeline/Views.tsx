@@ -182,10 +182,10 @@ export function FindingsView({ run, steps, siteId, onOpenTab }: { run: PipelineR
   const sev = (s: string) => (s === 'HIGH' || s === 'CRITICAL' ? colors.danger : s === 'MEDIUM' ? colors.warn : colors.info);
   return (
     <View>
-      <Section title={`Discrepancies (${discs.length})`} subtitle="Mismatches between the construction drawing and the drone survey."
+      <Section title={`Discrepancies (${discs.length})`} subtitle="Findings from the checks that ran for this site."
         right={onOpenTab && discs.length ? <Button small kind="secondary" title="All discrepancies" iconRight="arrow-right" onPress={() => onOpenTab('discrepancies')} /> : undefined} style={{ marginTop: 0 }}>
         <DataTable rows={discs} keyFor={(x) => x.DISC_ID} minWidth={760} onRowPress={(x) => router.push({ pathname: '/discrepancy/[id]', params: { id: x.DISC_ID } })}
-          empty={<EmptyState icon="check-circle" title="No discrepancies" text="The drawing and the drone survey agree on every check." />}
+          empty={<EmptyState icon="check-circle" title="No discrepancies" text="The completed checks found no mismatches." />}
           columns={[
             { key: 'rule', title: 'Rule', width: 90, render: (x) => <Text style={{ fontFamily: font.mono, fontSize: 12, color: colors.accent }}>{x.RULE_ID}</Text> },
             { key: 'title', title: 'Finding', flex: 3, render: (x) => <Text style={{ fontSize: 13, color: colors.text }} numberOfLines={2}>{x.TITLE}</Text> },

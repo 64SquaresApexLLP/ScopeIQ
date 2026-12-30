@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -24,6 +24,7 @@ from scopeiq.common.errors import Conflict, NotFound, ValidationError
 from scopeiq.config import get_settings
 from scopeiq.db.repository import now_iso
 from scopeiq.integrations.sharepoint import TYPE_FOLDERS, detect_doc_type, get_store, validate_site_id
+from scopeiq.services.document_handoff import notify_scoper_if_ready
 from scopeiq.services.site_management import delete_site_cascade
 
 router = APIRouter(tags=["sharepoint"])
@@ -309,7 +310,7 @@ def list_sites(user: dict = Depends(require("ADMIN", "AE_ENGINEER"))):
 
 
 @router.post("/admin/sites")
-def create_site(body: SiteIn, user: dict = Depends(require("ADMIN"))):
+def create_site(body: SiteIn, user: dict = Depends(require("ADMIN")), background_tasks: BackgroundTasks = None):
     """Admin: create a site. This creates its folder tree in SharePoint and the site record, so the site shows up for uploads."""
     st = body.state.strip()
     if not st:
@@ -348,6 +349,10 @@ def create_site(body: SiteIn, user: dict = Depends(require("ADMIN"))):
     AuditTrail.record(entity_type="SITE", entity_id=sid, action="CREATE",
                       after={"site_name": row["SITE_NAME"], "city": row["CITY"], "state": row["STATE"], "sharepoint_path": folder["path"]},
                       site_id=sid, source="api")
+    if background_tasks is not None:
+        from api.routers.site_intake import retry_waiting_for_site
+
+        background_tasks.add_task(retry_waiting_for_site, sid)
     return {"site": row, "sharepoint": folder}
 
 
@@ -1069,7 +1074,9 @@ async def upload(site_id: str, file: UploadFile = File(...), doc_type: str | Non
                       action="REPLACE_FILE" if (replace_file or saved.get("replaced")) else "UPLOAD",
                       after={"doc_type": saved["doc_type"], "size": saved["size"], "replaced": saved["replaced"],
                              "replace_file": replace_file}, site_id=sid, source="api")
-    sync_site_documents_to_db(sid, repo())
+    r = repo()
+    registered = sync_site_documents_to_db(sid, r)
+    notify_scoper_if_ready(r, sid, registered)
     resolved_rfis = _advance_related_rfis_on_upload(sid, saved.get("doc_type") or doc_type or "", saved["name"], user) if user.get("role") == "ADMIN" and inspection.status != "DUPLICATE" else []
     pipeline_run = None
     if inspection.status != "DUPLICATE" and repo().select("CORE.SITE", {"SITE_ID": sid}) and repo().select("CORE.PIPELINE_RUN", {"SITE_ID": sid}):

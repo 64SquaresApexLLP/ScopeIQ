@@ -225,7 +225,7 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab, scrollToWarn
       {!id ? (
         <Card>
           <EmptyState icon="git-commit" title="This site has not been run yet"
-            text="The pipeline checks the documents, compares the drawing with the drone survey, and then builds the bill of materials."
+            text="The pipeline compares the drawing with the drone survey when available. For sites without a survey, it compares the RFDS and drawing before building the bill of materials."
             action={canRun ? <Button icon="play" title="Run pipeline" onPress={start} /> : undefined} />
         </Card>
       ) : !r ? (

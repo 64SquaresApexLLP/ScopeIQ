@@ -9,8 +9,8 @@ import { colors, tint } from '../theme';
 
 export const STAGE_INFO: Record<string, string> = {
   INGEST: 'Register the site documents and pick the latest revision of each.',
-  EXTRACT: 'Read the construction drawings and the drone survey.',
-  RECONCILE: 'Compare the drawings with the drone survey.',
+  EXTRACT: 'Read the drawings and the available comparison inputs.',
+  RECONCILE: 'Compare the drawing with the drone survey when available, or with the RFDS.',
   REDLINES: 'Turn each mismatch into a redline or an RFI.',
   DESIGN: 'Read equipment changes from the RFDS and the MA/SA report.',
   BOM: 'Build the bill of materials from the BOM rules and catalog.',

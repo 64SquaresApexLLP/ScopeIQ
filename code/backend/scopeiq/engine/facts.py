@@ -104,7 +104,7 @@ def build_site_facts(site_dir: Path, ref: ReferenceData, *, sitetracker: SiteTra
                     facts.trunks["CD"] = r.trunk
                 facts.site["cd_scope_lines"] = r.scope_lines
                 facts.site["cd_jumpers"] = r.jumpers
-            if not (r and r.items):                       # the CD is one of the two sources every comparison needs
+            if not (r and r.items):                       # every comparison uses the CD
                 raise ExtractionError(f"The CD drawing for {site_id} could not be read: {_why(facts, r, 'cd')}. Nothing was compared.",
                                       details={"site_id": site_id, "source": "CD"})
 
@@ -151,10 +151,12 @@ def build_site_facts(site_dir: Path, ref: ReferenceData, *, sitetracker: SiteTra
                 _merge_sectors(facts, sectors)
                 if trunk:
                     facts.trunks["FIELD"] = trunk
-        if (vend or cloud) and not facts.field_items:     # the drone survey is the other source every comparison needs
+        if (vend or cloud) and not facts.field_items:
             reason = _why(facts, None, "field_model", "pointcloud", "drone_vendor")
-            raise ExtractionError(f"The drone survey data for {site_id} could not be read: {reason}. Nothing was compared.",
-                                  details={"site_id": site_id, "source": "DRONE"})
+            if _required(st, "DRONE_VENDOR") or _required(st, "DRONE_POINTCLOUD"):
+                raise ExtractionError(f"The drone survey data for {site_id} could not be read: {reason}. Nothing was compared.",
+                                      details={"site_id": site_id, "source": "DRONE"})
+            facts.warnings.append(f"Drone survey data could not be used. {reason}. The pipeline will compare the RFDS and CD.")
         vid = next((x for x in facts.documents if x.doc_type == "DRONE_VIDEO" and x.status == "CURRENT"), None)
         if vid and evidence_dir:
             meta = next((x for x in facts.documents if x.doc_type == "DRONE_META" and x.status == "CURRENT"), None)
@@ -189,6 +191,10 @@ def _require_documents(facts: SiteFacts, st) -> None:
     have = {x.doc_type for x in facts.documents if x.status == "CURRENT"}
     missing = [" or ".join(LABELS.get(t, t) for t in str(g).split("|")) for g in st.get("engine.required_documents", []) or []
                if not have & set(str(g).split("|"))]
+    if "MA_SA" in have and "MA_SA" in (st.get("engine.required_documents", []) or []):
+        analyses = {kind for d in facts.documents if d.doc_type == "MA_SA" and d.status == "CURRENT" for kind in d.analysis_kinds}
+        labels = {"MA": "mount analysis (MA)", "SA": "structural analysis (SA)"}
+        missing.extend(labels[kind] for kind in sorted(ma_sa.REQUIRED_KINDS - analyses))
     if missing:
         needed = ", ".join(" or ".join(LABELS.get(t, t) for t in str(g).split("|")) for g in st.get("engine.required_documents", []) or [])
         if not facts.documents:

@@ -158,9 +158,11 @@ export function stage5Cards(x: any, docIndex: Record<string, Row>): XCard[] {
   const docs: any[] = x?.documents ?? [];
   const items: Row[] = x?.items ?? [];
   const card = (key: 'RFDS' | 'MA_SA'): XCard => {
-    const d = docs.find((y) => y.doc_type === key);
-    const reg = d ? docIndex[d.file_name] : undefined;
-    const doc: XDocument | undefined = d ? { docId: reg?.DOC_ID ?? null, name: d.file_name, format: d.format, revision: d.revision, status: d.status, type: key } : undefined;
+    const sources = docs.filter((y) => y.doc_type === key && y.file_name);
+    const d = sources[0];
+    const documents: XDocument[] = sources.map(y => ({ docId: docIndex[y.file_name]?.DOC_ID ?? null, name: y.file_name,
+      format: y.format, revision: y.revision, status: y.status, type: key }));
+    const doc = documents[0];
     const mine = items.filter((i) => (key === 'RFDS' ? !/MA|SA/i.test(String(i.SOURCE ?? '')) : /MA|SA/i.test(String(i.SOURCE ?? ''))));
     const fields: XField[] = mine.map((i) => {
       const cat = i.KIND === 'baseband' ? 'Configuration details' : i.KIND === 'mount' || /mount/i.test(String(i.CATEGORY ?? '')) ? 'Mount information'
@@ -179,9 +181,9 @@ export function stage5Cards(x: any, docIndex: Record<string, Row>): XCard[] {
     const status: FieldStatus = !d ? 'MISSING' : fields.some((f) => f.status === 'REVIEW') ? 'REVIEW' : 'EXTRACTED';
     const summary = key === 'RFDS'
       ? [`${d?.values ?? 0} values read`, `${fields.length} equipment items`, fields.some((f) => f.status === 'REVIEW') ? `${fields.filter((f) => f.status === 'REVIEW').length} not matched to the catalog` : 'all matched to the catalog']
-      : [`${d?.values ?? 0} values read`, d?.result ? `analysis result: ${d.result}` : '', `${x?.items?.filter((i: Row) => /mount/i.test(String(i.CATEGORY ?? ''))).length ?? 0} mount changes`].filter(Boolean);
+      : [`${sources.reduce((total, report) => total + (report.values ?? 0), 0)} values read`, ...sources.map(report => report.result).filter(Boolean), `${x?.items?.filter((i: Row) => /mount/i.test(String(i.CATEGORY ?? ''))).length ?? 0} mount changes`];
     return {
-      key, title: key === 'RFDS' ? 'RFDS report' : 'MA/SA report', icon: key === 'RFDS' ? 'radio' : 'shield', documents: doc ? [doc] : [], primary: doc, status, method: d?.tool,
+      key, title: key === 'RFDS' ? 'RFDS report' : 'MA/SA reports', icon: key === 'RFDS' ? 'radio' : 'shield', documents, primary: doc, status, method: d?.tool,
       statusNote: !d ? (key === 'RFDS' ? 'No RFDS was read.' : 'No MA/SA report was read. Mount reinforcement is not evaluated without it.') : undefined,
       fields, issues: [], summary,
     };

@@ -4,9 +4,8 @@ For each document the format is checked first (Excel workbook or PDF), the match
 run. The result is a list of items (one per piece of equipment or mount change) with the catalog details of the model, stored in
 CORE.DESIGN_ITEM. The BOM stage then works from these items; it never reads an earlier run's results.
 
-The run stops here, with the reason, when the RFDS is missing or cannot be read (there is no design to price without it), or when an
-MA/SA report is present but cannot be read (the mount reinforcement would silently be missing). A site with no MA/SA report at all
-continues, and the BOM says that mount reinforcement was not evaluated.
+The required RFDS and both analyses must be readable. Mount and structural reports are selected independently when their
+revisions are issued separately.
 """
 from __future__ import annotations
 
@@ -33,8 +32,43 @@ def _doc_info(d) -> dict:
             "tool": READERS.get(ext, "no reader for this format")}
 
 
+def _read_analyses(facts: SiteFacts, catalog, required: bool) -> list[dict]:
+    reports = sorted((d for d in facts.documents if d.doc_type == "MA_SA" and d.status == "CURRENT"),
+                     key=lambda d: (-d.revision_rank, d.rel_path))
+    paths = facts.site.get("doc_paths", {})
+    found, docs = {}, []
+    for d in reports:
+        if found.keys() >= ma_sa.REQUIRED_KINDS:
+            break
+        if d.analysis_kinds and found.keys() >= set(d.analysis_kinds):
+            continue
+        info = _doc_info(d)
+        path = Path(paths.get(d.doc_id) or "")
+        if info["format"] != "PDF" or not path.is_file():
+            raise ExtractionError(f"The MA/SA report {d.file_name} cannot be read. A readable PDF is required.",
+                                  details={"site_id": facts.site_id, "source": "MA_SA"})
+        mount, structure, fields = ma_sa.extract_ma_sa(path, site_id=facts.site_id, doc_id=d.doc_id, catalog=catalog)
+        results = [a for a in (mount, structure) if a]
+        if not results:
+            raise ExtractionError(f"The MA/SA report {d.file_name} was read but holds no analysis result.",
+                                  details={"site_id": facts.site_id, "source": "MA_SA"})
+        selected = [a for a in results if a.kind not in found]
+        if selected:
+            selected_kinds = {a.kind for a in selected}
+            found.update((a.kind, a) for a in selected)
+            used = [f for f in fields if f.field_name.split(":", 1)[0] in selected_kinds]
+            facts.fields += used
+            docs.append(dict(info, values=len(used), result=" / ".join(f"{a.kind} {a.result}".strip() for a in selected)))
+    missing = ma_sa.REQUIRED_KINDS - found.keys()
+    if required and missing:
+        raise MissingDataError(f"The required {' and '.join(sorted(missing))} analysis is missing for {facts.site_id}.",
+                               details={"site_id": facts.site_id, "missing": sorted(missing)})
+    facts.ma, facts.sa = found.get("MA"), found.get("SA")
+    return docs
+
+
 def read_design_documents(facts: SiteFacts, catalog, required: list[str]) -> list[dict]:
-    """Read the RFDS and the MA/SA report into `facts`. Returns what was found and how it was read, for the stage's card."""
+    """Read the RFDS and the current mount and structural analyses for this run."""
     paths = facts.site.get("doc_paths", {})
     out: list[dict] = []
     for doc_type, label in (("RFDS", "RFDS"), ("MA_SA", "MA/SA report")):
@@ -46,30 +80,25 @@ def read_design_documents(facts: SiteFacts, catalog, required: list[str]) -> lis
             out.append({"doc_type": doc_type, "file_name": "", "format": "", "revision": "", "status": "MISSING", "tool": "",
                         "note": "No report found: mount reinforcement was not evaluated" if doc_type == "MA_SA" else "Not found"})
             continue
+        if doc_type == "MA_SA":
+            out.extend(_read_analyses(facts, catalog, doc_type in required))
+            continue
         info = _doc_info(d)
         path = Path(paths.get(d.doc_id) or "")
         if info["tool"].startswith("no reader") or not path.is_file():
             raise ExtractionError(f"The {label} {d.file_name} cannot be read: "
                                   f"{'the file is not on disk' if not path.is_file() else 'format .' + info['format'].lower() + ' is not supported (Excel or PDF expected)'}.",
                                   details={"site_id": facts.site_id, "source": doc_type})
-        if doc_type == "RFDS":
-            r = rfds.extract_rfds(path, site_id=facts.site_id, doc_id=d.doc_id, catalog=catalog)
-            if not r.final and not r.existing:
-                raise ExtractionError(f"The RFDS {d.file_name} was read but lists no equipment. Nothing to price.", details={"site_id": facts.site_id, "source": "RFDS"})
-            facts.rfds_revision, facts.rfds_date, facts.rfds_history = r.revision, r.date, r.history
-            facts.rfds_existing, facts.rfds_final = r.existing, r.final
-            facts.basebands, facts.dc_load_added_w = r.basebands, r.dc_load_w
-            facts.fields += r.fields
-            for k, v in (r.site or {}).items():
-                facts.site.setdefault(f"rfds_{k.lower().replace(' (ft)', '_ft').replace(' ', '_')}", v)
-            info.update(template=r.template, values=len(r.fields), revision=r.revision or info["revision"])
-        else:
-            ma, sa, fields = ma_sa.extract_ma_sa(path, site_id=facts.site_id, doc_id=d.doc_id, catalog=catalog)
-            if ma is None and sa is None:
-                raise ExtractionError(f"The MA/SA report {d.file_name} was read but holds no analysis result.", details={"site_id": facts.site_id, "source": "MA_SA"})
-            facts.ma, facts.sa = ma, sa
-            facts.fields += fields
-            info.update(values=len(fields), result=getattr(ma, "result", None) or getattr(sa, "result", None))
+        r = rfds.extract_rfds(path, site_id=facts.site_id, doc_id=d.doc_id, catalog=catalog)
+        if not r.final and not r.existing:
+            raise ExtractionError(f"The RFDS {d.file_name} was read but lists no equipment. Nothing to price.", details={"site_id": facts.site_id, "source": "RFDS"})
+        facts.rfds_revision, facts.rfds_date, facts.rfds_history = r.revision, r.date, r.history
+        facts.rfds_existing, facts.rfds_final = r.existing, r.final
+        facts.basebands, facts.dc_load_added_w = r.basebands, r.dc_load_w
+        facts.fields += r.fields
+        for k, v in (r.site or {}).items():
+            facts.site.setdefault(f"rfds_{k.lower().replace(' (ft)', '_ft').replace(' ', '_')}", v)
+        info.update(template=r.template, values=len(r.fields), revision=r.revision or info["revision"])
         out.append(info)
     return out
 

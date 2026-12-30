@@ -16,7 +16,7 @@ const log = getLogger('upload');
 const TYPES = [
   { key: 'CD', label: 'CD drawing', hint: 'SITE_CD_REV2.pdf / .dxf' },
   { key: 'RFDS', label: 'RFDS', hint: 'SITE_RFDS_R4.xlsx / .pdf' },
-  { key: 'MA_SA', label: 'MA / SA', hint: 'SITE_MA_SA.xlsx' },
+  { key: 'MA_SA', label: 'MA / SA', hint: 'SITE_MA_SA_R1.pdf' },
   { key: 'BOM_REV0', label: 'BOM REV 0', hint: 'SITE_BOM_REV0.xlsx' },
   { key: 'DRONE_VENDOR', label: 'Drone measurements', hint: 'vendor_measurements.csv' },
   { key: 'DRONE_POINTCLOUD', label: 'Point cloud', hint: '.las / .laz' },
@@ -523,7 +523,7 @@ export default function Upload() {
             ) : null}
 
             <Row style={{ marginTop: space(3) }}>
-              <Button small title={running ? 'Running...' : 'Run pipeline now'} disabled={running} onPress={runPipeline} />
+              {!isAe ? <Button small title={running ? 'Running...' : 'Run pipeline now'} disabled={running} onPress={runPipeline} /> : null}
             </Row>
           </Card>
         ) : null}

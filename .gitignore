@@ -131,6 +131,7 @@ pnpm-debug.log*
 *.db-journal
 *.sqlite-wal
 *.sqlite-shm
+.*-site-intake/
 *.sql.gz
 *.dump
 *.dmp
