@@ -1,11 +1,11 @@
-// SharePoint upload. Pick one site, drop or choose files, upload. Files go only into the selected site's folder.
-// Nothing selected -> "Please select one site" and no upload controls.
+// SharePoint uploads support selected sites and automatic site matching for A&E documents.
 import * as DocumentPicker from 'expo-document-picker';
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Platform, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { FilePreviewModal, FilePreviewTarget } from '../../components/FilePreviewModal';
-import { colors, shadow, space } from '../../components/theme';
+import { SiteDocumentIntake } from '../../components/site/Intake';
+import { colors, radius, space } from '../../components/theme';
 import { Badge, Button, Card, Chips, ErrorView, Hero, Icon, IconBadge, Muted, Row, s } from '../../components/ui';
 import { api, ApiError, authedUrl } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
@@ -21,6 +21,11 @@ const TYPES = [
   { key: 'DRONE_IMAGE', label: 'Photo' }, { key: 'DRONE_VIDEO', label: 'Video' }, { key: 'DRONE_META', label: 'Metadata' },
 ] as const;
 type T = (typeof TYPES)[number]['key'];
+const UPLOAD_MODES = [
+  { key: 'MATCH', label: 'Match site automatically', hint: 'ScopeIQ finds the site ID in your files.', icon: 'crosshair' },
+  { key: 'SELECT', label: 'Choose a site', hint: 'Pick the destination before adding files.', icon: 'map-pin' },
+] as const;
+type UploadMode = (typeof UPLOAD_MODES)[number]['key'];
 type Picked = {
   name: string;
   size?: number;
@@ -84,11 +89,26 @@ function Step({ n, title, hint, children }: { n: number; title: string; hint?: s
 }
 
 export default function SharePoint() {
-  const { user, can } = useAuth();
-  const isAdmin = user?.role === 'ADMIN' || can('ADMIN');
+  const { user } = useAuth();
   const isAe = user?.role === 'AE_ENGINEER';
-  const canUseSharePoint = isAdmin || isAe;
-  const sites = useApi<{ location: string; sites: R[] }>(canUseSharePoint ? '/sharepoint/sites' : null);
+  const { site } = useLocalSearchParams<{ site?: string }>();
+
+  if (user?.role !== 'ADMIN' && !isAe) {
+    return (
+      <View style={[s.screen, { alignItems: 'center', justifyContent: 'center', padding: space(8) }]}>
+        <IconBadge name="lock" color={colors.muted} size={56} />
+        <Text style={{ fontWeight: '800', fontSize: 18, color: colors.text, marginTop: space(3) }}>SharePoint access</Text>
+        <Muted>SharePoint is available to Admins and A&amp;E Engineers.</Muted>
+      </View>
+    );
+  }
+
+  return <SharePointWorkspace key={`${user?.user_id}:${site ?? ''}`} isAe={isAe} initialSiteId={site} />;
+}
+
+function SharePointWorkspace({ isAe, initialSiteId }: { isAe: boolean; initialSiteId?: string }) {
+  const sites = useApi<{ location: string; sites: R[] }>('/sharepoint/sites');
+  const reloadSites = sites.reload;
   const firstFocus = useRef(true);
   useFocusEffect(
     useCallback(() => {
@@ -96,13 +116,11 @@ export default function SharePoint() {
         firstFocus.current = false;
         return;
       }
-      if (canUseSharePoint) {
-        sites.reload(true);
-      }
-    }, [canUseSharePoint, sites.reload]),
+      reloadSites(true);
+    }, [reloadSites]),
   );
-  const { site: siteParam } = useLocalSearchParams<{ site?: string }>();
-  const [siteId, setSiteId] = useState<string | null>(siteParam ?? null);
+  const [siteId, setSiteId] = useState<string | null>(initialSiteId ?? null);
+  const [mode, setMode] = useState<UploadMode>(isAe && !initialSiteId ? 'MATCH' : 'SELECT');
   const [type, setType] = useState<T>('AUTO');
   const [showType, setShowType] = useState(false);
   const [picked, setPicked] = useState<Picked[]>([]);
@@ -113,18 +131,8 @@ export default function SharePoint() {
   const [hover, setHover] = useState(false);
   const [deletingFile, setDeletingFile] = useState<string | null>(null);
   const [previewTarget, setPreviewTarget] = useState<FilePreviewTarget | null>(null);
-  const files = useApi<{ files: R[] }>(canUseSharePoint && siteId ? `/sharepoint/sites/${siteId}/files` : null);
+  const files = useApi<{ files: R[] }>(mode === 'SELECT' && siteId ? `/sharepoint/sites/${siteId}/files` : null);
   const dropRef = useRef<any>(null);
-
-  if (!canUseSharePoint) {
-    return (
-      <View style={[s.screen, { alignItems: 'center', justifyContent: 'center', padding: space(8) }]}>
-        <IconBadge name="lock" color={colors.muted} size={56} />
-        <Text style={{ fontWeight: '800', fontSize: 18, color: colors.text, marginTop: space(3) }}>Administrators only</Text>
-        <Muted>SharePoint document library access is restricted to administrators only and is not accessible to Scopers.</Muted>
-      </View>
-    );
-  }
 
   const selected = sites.data?.sites.find((x) => x.site_id === siteId) ?? null;
   const grouped = useMemo(() => {
@@ -152,7 +160,7 @@ export default function SharePoint() {
     }
   };
 
-  const addFiles = async (list: Picked[]) => {
+  const addFiles = useCallback(async (list: Picked[]) => {
     const existing = files.data?.files ?? [];
     const enriched: Picked[] = await Promise.all(
       list.map(async (item) => {
@@ -246,11 +254,11 @@ export default function SharePoint() {
     setPicked(enriched);
     setResults([]);
     setError(null);
-  };
+  }, [files.data, isAe, siteId, type]);
 
   useEffect(() => {      // drag and drop (web only)
     const el = dropRef.current as HTMLElement | null;
-    if (Platform.OS !== 'web' || !el || !siteId) return;
+    if (Platform.OS !== 'web' || !el || !siteId || mode !== 'SELECT') return;
     const over = (e: DragEvent) => { e.preventDefault(); setHover(true); };
     const leave = () => setHover(false);
     const drop = (e: DragEvent) => {
@@ -262,7 +270,7 @@ export default function SharePoint() {
     };
     el.addEventListener('dragover', over); el.addEventListener('dragleave', leave); el.addEventListener('drop', drop);
     return () => { el.removeEventListener('dragover', over); el.removeEventListener('dragleave', leave); el.removeEventListener('drop', drop); };
-  }, [siteId, files.data]);
+  }, [siteId, mode, addFiles]);
 
   const choose = (id: string) => { setSiteId(id === siteId ? null : id); setPicked([]); setResults([]); setError(null); };
 
@@ -366,14 +374,51 @@ export default function SharePoint() {
   };
 
   const okCount = results.filter((r) => r.ok).length;
-  const dupCount = results.filter((r) => r.isDuplicate).length;
 
   return (
     <ScrollView style={s.screen} contentContainerStyle={[s.content, { maxWidth: 1100, width: '100%', alignSelf: 'center' }]}
-      refreshControl={<RefreshControl refreshing={sites.loading} onRefresh={sites.reload} />}>
+      refreshControl={<RefreshControl refreshing={sites.loading} onRefresh={() => {
+        void reloadSites();
+        mutateApi('/site-intake');
+      }} />}>
       <Hero icon="upload-cloud" title="SharePoint documents" subtitle={sites.data?.location ?? 'Connecting...'} />
       {sites.error ? <ErrorView error={sites.error} onRetry={sites.reload} /> : null}
+      <Card style={{ marginBottom: space(4), gap: space(3) }}>
+        <Text accessibilityRole="header" style={s.sectionTitle}>Upload documents</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space(3) }}>
+          {UPLOAD_MODES.map(({ key, label, hint, icon }) => {
+            const active = mode === key;
+            return (
+              <Pressable key={key} accessibilityRole="button" accessibilityLabel={label} accessibilityHint={hint}
+                accessibilityState={{ disabled: busy, selected: Platform.OS === 'web' ? undefined : active }}
+                {...(Platform.OS === 'web' ? { 'aria-pressed': active } : {})}
+                disabled={busy} onPress={() => setMode(key)}
+                style={({ hovered, pressed, focused }: { hovered?: boolean; pressed: boolean; focused?: boolean }) => ({
+                  flexGrow: 1, flexShrink: 1, flexBasis: 250, maxWidth: '100%', minHeight: 76,
+                  flexDirection: 'row', alignItems: 'center', gap: space(3), padding: space(3),
+                  borderRadius: radius.md, borderWidth: 1,
+                  borderColor: active || focused ? colors.accent : hovered ? colors.borderStrong : colors.border,
+                  backgroundColor: active ? colors.soft : hovered ? colors.surfaceAlt : colors.surface,
+                  opacity: busy || pressed ? 0.75 : 1,
+                })}>
+                <View style={{ width: 40, height: 40, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: active ? colors.accent : colors.soft }}>
+                  <Icon name={icon} size={19} color={active ? colors.surface : colors.accent} />
+                </View>
+                <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                  <Text style={{ color: active ? colors.accentHover : colors.text, fontSize: 14, fontWeight: '700' }}>{label}</Text>
+                  <Text style={{ color: colors.muted, fontSize: 12.5, lineHeight: 18 }}>{hint}</Text>
+                </View>
+                <Icon name={active ? 'check-circle' : 'chevron-right'} size={17} color={active ? colors.accent : colors.faint} />
+              </Pressable>
+            );
+          })}
+        </View>
+      </Card>
+      <View style={mode === 'SELECT' ? { display: 'none' } : undefined}>
+        <SiteDocumentIntake role={isAe ? 'AE_ENGINEER' : 'ADMIN'} />
+      </View>
 
+      {mode === 'SELECT' ? <>
       {sites.data && sites.data.sites.length === 0 ? (
         <Card style={{ padding: space(5), gap: space(2) }}>
           <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>No site created yet</Text>
@@ -802,6 +847,7 @@ export default function SharePoint() {
         </>
       )}
       <FilePreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
+      </> : null}
     </ScrollView>
   );
 }

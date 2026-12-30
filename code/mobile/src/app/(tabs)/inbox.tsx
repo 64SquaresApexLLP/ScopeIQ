@@ -102,7 +102,7 @@ export default function Inbox() {
       mutateApi('/workflow/inbox');
     }
     if (n.ENTITY_TYPE === 'RFDS_SITE_CREATED' && n.SITE_ID) {
-      router.push({ pathname: '/upload/[siteId]', params: { siteId: n.SITE_ID } });
+      router.push({ pathname: '/(tabs)/sharepoint', params: { site: n.SITE_ID } });
       return;
     }
     if (n.ENTITY_TYPE === 'SITE_READY_FOR_SCOPING' && n.SITE_ID) {

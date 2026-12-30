@@ -32,7 +32,7 @@ from scopeiq.engine import bom as bom_engine
 from scopeiq.engine.comparisons import build_comparisons
 from scopeiq.engine.design import AS_DRAWN, FINAL, build_model, compute_delta
 from scopeiq.engine.drivers import build_drivers, estimate, site_requirements
-from scopeiq.engine.facts import build_site_facts
+from scopeiq.engine.facts import build_site_facts, require_documents
 from scopeiq.engine.reconcile import reconcile
 from scopeiq.engine.proof import Proof, attach_proofs, read_stills, remove_proofs
 from scopeiq.bom.design_stage import design_items, read_design_documents
@@ -41,6 +41,7 @@ from scopeiq.bom.export import write_bom_workbook
 from scopeiq.bom.rulebook import Rulebook, load_rulebook
 from scopeiq.engine.redlines import decide, draft_redlines_and_rfis
 from scopeiq.engine.revisions import build_rev1, validate_rev0
+from scopeiq.extract.registry import register_site_folder
 from scopeiq.extract.sitetracker import SiteTracker
 from scopeiq.outputs.cd_revision import write_revised_cd
 from scopeiq.outputs.exports import write_bom_xlsx, write_site_package
@@ -183,6 +184,9 @@ class PipelineService:
         if not site_dir.is_dir():
             raise NotFound(f"Site folder {site_id} not found", details={"sites_dir": str(self.sites_dir)})
         self._check_open_for_run(site_id)
+        st = get_settings()
+        documents = register_site_folder(site_dir, site_id, upload_dir=st.path("paths.upload_dir") / site_id)
+        require_documents(site_id, documents, st)
         run_id = f"RUN-{site_id}-{uuid.uuid4().hex[:10]}"
         ctx = current()
         self.repo.insert("CORE.PIPELINE_RUN", [{"RUN_ID": run_id, "SITE_ID": site_id, "STARTED_AT": now_iso(), "STATUS": "RUNNING",
@@ -243,10 +247,10 @@ class PipelineService:
         prog = RunProgress(self.repo, run_id)
         with bind(site_id=site_id, component="pipeline"):
             try:
-                self._clear_design_outputs(site_id)               # a run shows only what it produced itself, never an earlier run's design or BOM
                 prepared_design = None
 
                 def ingested(f):          # documents are registered: Ingest is done, the extractors start
+                    self._clear_design_outputs(site_id)
                     prog.finish("INGEST", f"{len(f.documents)} document(s) registered", _count(d.doc_type for d in f.documents))
                     prog.start("EXTRACT")
 

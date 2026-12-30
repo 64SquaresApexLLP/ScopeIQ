@@ -75,6 +75,9 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab, scrollToWarn
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [confirm, setConfirm] = useState<'run' | 'cancel' | null>(null);
   const [err, setErr] = useState<ApiError | null>(null);
+  const [starting, setStarting] = useState(false);
+  const missingWarning = useRef<View>(null);
+  const missing: string[] = err?.code === 'SIQ-DAT-422' && Array.isArray(err.details?.missing) ? err.details.missing : [];
   const [view, setViewState] = useState<View_>(VIEWS.includes(params.view as View_) ? (params.view as View_) : 'overview');
   const [warningFocus, setWarningFocus] = useState(params.focus === 'warnings' ? 1 : 0);
   const setView = (v: View_) => {
@@ -132,17 +135,23 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab, scrollToWarn
   }, [steps]);
 
   const start = async () => {
-    if (!canRun) return;
-    setConfirm(null); setErr(null); setSelectedRunId(null); setSelectedStage(null);
-    setWarningFocus(0);
-    router.setParams({ runId: undefined, focus: undefined });
+    if (!canRun || starting) return;
+    setConfirm(null);
+    setErr(null);
+    setStarting(true);
     try {
       const res = await api.post<{ run_id: string }>(`/pipeline/sites/${siteId}/start`);
+      setSelectedRunId(null);
+      setSelectedStage(null);
+      setWarningFocus(0);
+      router.setParams({ runId: undefined, focus: undefined });
       setStarted(res.run_id);
       void run.reload();
       void history.reload();
     } catch (e) {
       setErr(e as ApiError);
+    } finally {
+      setStarting(false);
     }
   };
   const cancel = async () => {
@@ -162,6 +171,7 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab, scrollToWarn
   if (latest.loading && !id) return <Loading rows={4} />;
 
   const running = r?.STATUS === 'RUNNING';
+  const runTitle = running ? 'Running...' : starting ? 'Checking documents...' : 'Run pipeline';
   const rs = runState(r, steps);
   const rsv = RUN_STATE[rs];
   const failed = steps?.find((s) => s.status === 'FAILED');
@@ -204,7 +214,7 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab, scrollToWarn
           <Button kind="secondary" icon="rotate-cw" title="Refresh" onPress={refresh} />
           {history.data?.length ? <Button kind="secondary" icon="clock" title="Run history" onPress={() => setHistoryOpen(true)} /> : null}
           {canRun && running ? <Button kind="secondary" icon="square" title="Cancel run" onPress={() => setConfirm('cancel')} /> : null}
-          {canRun ? <Button icon={running ? 'loader' : 'play'} title={running ? 'Running...' : 'Run pipeline'} disabled={running} onPress={() => (r ? setConfirm('run') : void start())} /> : null}
+          {canRun ? <Button icon={running || starting ? 'loader' : 'play'} title={runTitle} disabled={running || starting} onPress={() => (r ? setConfirm('run') : void start())} /> : null}
         </View>
       </View>
 
@@ -219,14 +229,20 @@ export function Pipeline({ siteId, siteName, onFinished, onOpenTab, scrollToWarn
           Its stages and results are shown below.
         </Banner>
       ) : null}
-      {err ? <ErrorView error={err} /> : null}
+      {missing.length ? (
+        <View ref={missingWarning} onLayout={() => { if (missingWarning.current) scrollToWarning(missingWarning.current); }} accessibilityRole="alert">
+          <Banner kind="warn" title="Upload the required documents before running the pipeline">
+            {`Ask your site team to upload ${missing.join(', ')} to SharePoint, then try again.`}
+          </Banner>
+        </View>
+      ) : err ? <ErrorView error={err} /> : null}
       {run.error ? <ErrorView error={run.error} onRetry={run.reload} /> : null}
 
       {!id ? (
         <Card>
           <EmptyState icon="git-commit" title="This site has not been run yet"
-            text="The pipeline compares the drawing with the drone survey when available. For sites without a survey, it compares the RFDS and drawing before building the bill of materials."
-            action={canRun ? <Button icon="play" title="Run pipeline" onPress={start} /> : undefined} />
+            text="RFDS, construction drawings, structural analysis (SA), and mount analysis (MA) are required to run the pipeline."
+            action={canRun ? <Button icon={starting ? 'loader' : 'play'} title={runTitle} disabled={starting} onPress={start} /> : undefined} />
         </Card>
       ) : !r ? (
         <View style={{ gap: space(3) }}>

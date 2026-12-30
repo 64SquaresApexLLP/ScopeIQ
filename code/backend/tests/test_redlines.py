@@ -255,8 +255,9 @@ def test_stage_1_stops_when_the_site_folder_has_no_documents(tmp_path, ref):
         build_site_facts(site, ref)
 
 
-@pytest.mark.parametrize("folder,label", [("rfds", "RFDS"), ("cds", "CD drawing"), ("ma_sa", "MA/SA report")])
-def test_stage_1_names_the_required_document_that_is_missing(tmp_path, ref, folder, label):
+@pytest.mark.parametrize("folder,missing", [("rfds", ["RFDS"]), ("cds", ["CD drawing"]),
+                                           ("ma_sa", ["mount analysis (MA)", "structural analysis (SA)"])])
+def test_stage_1_names_the_required_document_that_is_missing(tmp_path, ref, folder, missing):
     import shutil
 
     from scopeiq.common.errors import MissingDataError
@@ -264,8 +265,9 @@ def test_stage_1_names_the_required_document_that_is_missing(tmp_path, ref, fold
 
     site = _site_copy(tmp_path)
     shutil.rmtree(site / folder)
-    with pytest.raises(MissingDataError, match=label):
+    with pytest.raises(MissingDataError) as exc:
         build_site_facts(site, ref)
+    assert exc.value.details["missing"] == missing
 
 
 def test_stage_1_requires_both_analyses(tmp_path, ref):

@@ -127,7 +127,7 @@ def test_manual_site_releases_sa_ma_and_drone_package(intake):
     sid = "TXZZ1003"
     ma = _submit(client, "AE_ENGINEER", "MA_SA", ("MA_R1.pdf", _pdf(f"Mount Analysis Summary - {sid} New Tower")))
     sa = _submit(client, "AE_ENGINEER", "MA_SA", ("SA_R1.pdf", _pdf(f"Structural Analysis Summary - {sid} New Tower")))
-    survey = _submit(client, "SCOPER", "DRONE", ("metadata.json", f'{{"site_id":"{sid}"}}'.encode()),
+    survey = _submit(client, "ADMIN", "DRONE", ("metadata.json", f'{{"site_id":"{sid}"}}'.encode()),
                      ("survey.csv", b"height_ft\n145\n"), ("orbit.mp4", b"sample video"))
     assert all(item["status"] == "WAITING_FOR_SITE" for item in (ma, sa, survey))
     _create_manually(client, sid)
@@ -160,9 +160,51 @@ def test_scoping_notice_requires_both_analyses_but_no_drone_or_bom(intake):
     assert "BOM" not in notices[0]["MESSAGE"]
     assert not db.select("CORE.DOCUMENT", {"SITE_ID": sid, "DOC_TYPE": "BOM_REV0"})
     assert client.post(f"/workflow/inbox/{notices[0]['NOTIFICATION_ID']}/read", headers=_headers("SCOPER")).status_code == 200
-    _submit(client, "SCOPER", "DRONE", ("capture_metadata.json", f'{{"site_id":"{sid}"}}'.encode()), ("orbit.mp4", b"sample video"))
+    _submit(client, "ADMIN", "DRONE", ("capture_metadata.json", f'{{"site_id":"{sid}"}}'.encode()), ("orbit.mp4", b"sample video"))
     assert len(_inbox(client, "SCOPER", sid)) == 1
     assert _inbox(client, "SCOPER", sid)[0]["READ_AT"]
+
+
+@pytest.mark.parametrize("combined_report", [False, True])
+def test_pipeline_start_requires_rfds_cd_sa_and_ma(intake, combined_report):
+    from api.deps import pipeline
+
+    client, db, _, _ = intake
+    sid = "TXZZ1010"
+    headers = _headers("SCOPER")
+    _create_manually(client, sid)
+
+    def assert_blocked(endpoint, missing):
+        response = client.post(f"/pipeline/sites/{sid}/{endpoint}", headers=headers)
+        assert response.status_code == 422, response.text
+        error = response.json()["error"]
+        assert error["code"] == "SIQ-DAT-422"
+        assert error["details"]["missing"] == missing
+        assert not db.select("CORE.PIPELINE_RUN", {"SITE_ID": sid})
+
+    ma, sa = "mount analysis (MA)", "structural analysis (SA)"
+    assert_blocked("start", ["RFDS", "CD drawing", ma, sa])
+    _submit(client, "RF_ENGINEER", "RFDS", ("rfds.xlsx", _rfds(sid)))
+    assert_blocked("run", ["CD drawing", ma, sa])
+    _submit(client, "AE_ENGINEER", "CD", ("CD_REV1.pdf", _pdf(f"Site ID: {sid}")))
+    sa_title = f"Structural Analysis Summary - {sid} New Tower"
+    ma_title = f"Mount Analysis Summary - {sid} New Tower"
+    if combined_report:
+        output = BytesIO()
+        pdf = canvas.Canvas(output)
+        for title in (sa_title, ma_title):
+            pdf.drawString(60, 800, title)
+            pdf.showPage()
+        pdf.save()
+        _submit(client, "AE_ENGINEER", "MA_SA", ("MA_SA_R1.pdf", output.getvalue()))
+    else:
+        _submit(client, "AE_ENGINEER", "MA_SA", ("SA_R1.pdf", _pdf(sa_title)))
+        assert_blocked("start", [ma])
+        _submit(client, "AE_ENGINEER", "MA_SA", ("MA_R2.pdf", _pdf(ma_title)))
+
+    assert {d["DOC_TYPE"] for d in db.select("CORE.DOCUMENT", {"SITE_ID": sid})} == {"RFDS", "CD", "MA_SA"}
+    run_id = pipeline().begin_run(sid)
+    assert db.get("CORE.PIPELINE_RUN", RUN_ID=run_id)["STATUS"] == "RUNNING"
 
 
 def test_sharepoint_upload_can_complete_the_scoping_handoff(intake):
@@ -170,7 +212,7 @@ def test_sharepoint_upload_can_complete_the_scoping_handoff(intake):
     sid = "TXZZ1008"
     _create_manually(client, sid)
     _submit(client, "RF_ENGINEER", "RFDS", ("rfds.xlsx", _rfds(sid)))
-    _submit(client, "SCOPER", "DRONE", ("capture_metadata.json", f'{{"site_id":"{sid}"}}'.encode()),
+    _submit(client, "ADMIN", "DRONE", ("capture_metadata.json", f'{{"site_id":"{sid}"}}'.encode()),
             ("site.laz", b"sample point cloud"), ("orbit.mp4", b"survey video"))
     _submit(client, "AE_ENGINEER", "MA_SA", ("MA_R1.pdf", _pdf(f"Mount Analysis Summary - {sid}")))
     _submit(client, "AE_ENGINEER", "MA_SA", ("SA_R2.pdf", _pdf(f"Structural Analysis Summary - {sid}")))
@@ -226,6 +268,35 @@ def test_review_permissions_and_mixed_drone_sites(intake):
     assert db.get("CORE.DOCUMENT", SITE_ID=sid)["DOC_TYPE"] == "CD"
 
 
+def test_scoper_can_review_site_documents_and_raise_rfis_without_uploading_files(intake):
+    client, _, _, _ = intake
+    sid = "TXZZ1009"
+    _create_manually(client, sid)
+    drawing = _pdf(f"Site ID: {sid}")
+    _submit(client, "AE_ENGINEER", "CD", (f"{sid}_CD_REV1.pdf", drawing))
+    scoper = _headers("SCOPER")
+    documents = f"/sites/{sid}/documents"
+    result = client.get(documents, headers=scoper)
+    assert result.status_code == 200
+    assert result.json()["upload_types"] == []
+    doc_id = result.json()["documents"][0]["DOC_ID"]
+    assert client.get(f"/documents/{doc_id}/download", headers=scoper).content == drawing
+
+    assert client.get("/site-intake", headers=scoper).status_code == 403
+    assert client.post("/site-intake", headers=scoper, data={"kind": "DRONE"},
+                       files={"files": ("orbit.mp4", b"survey")}).status_code == 403
+    for path in (f"{documents}/upload", f"{documents}/check-content"):
+        assert client.post(path, headers=scoper, data={"doc_type": "CD"},
+                           files={"file": (f"{sid}_CD_REV2.pdf", drawing)}).status_code == 403
+
+    rfi = client.post("/rfis", headers=scoper, json={"site_id": sid, "to_party": "AE_ENGINEER",
+                                                    "subject": "Confirm drawing note", "question": "Please verify the drawing note."})
+    assert rfi.status_code == 200, rfi.text
+    attachment_path = f"/rfis/{rfi.json()['RFI_ID']}/attachments"
+    assert client.post(attachment_path, headers=scoper, files={"file": ("proof.pdf", drawing)}).status_code == 403
+    assert client.post(attachment_path, headers=_headers("ADMIN"), files={"file": ("proof.pdf", drawing)}).status_code == 200
+
+
 def test_partial_survey_can_resume_without_overwriting_files(intake, monkeypatch):
     client, db, _, store = intake
     sid = "TXZZ1006"
@@ -239,10 +310,10 @@ def test_partial_survey_can_resume_without_overwriting_files(intake, monkeypatch
 
     with monkeypatch.context() as failure:
         failure.setattr(store, "upload", interrupted)
-        survey = _submit(client, "SCOPER", "DRONE", ("metadata.json", f'{{"site_id":"{sid}"}}'.encode()),
+        survey = _submit(client, "ADMIN", "DRONE", ("metadata.json", f'{{"site_id":"{sid}"}}'.encode()),
                          ("orbit.mp4", b"sample video"))
     assert survey["status"] == "RETRY"
     assert len(store.list_files(sid)) == 1
-    attached = _resolve(client, "SCOPER", survey).json()
+    attached = _resolve(client, "ADMIN", survey).json()
     assert attached["status"] == "FILED" and attached["filed_files"][0]["already_stored"]
     assert {d["DOC_TYPE"] for d in db.select("CORE.DOCUMENT", {"SITE_ID": sid})} == {"DRONE_META", "DRONE_VIDEO"}

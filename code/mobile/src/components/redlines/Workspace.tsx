@@ -476,6 +476,8 @@ type Section = 'REDLINES' | 'RFIS';
 type Sort = 'NEW' | 'OLD' | 'SITE';
 
 function RequestRfiDialog({ open, fixedSiteId, onClose, onCreated }: { open: boolean; fixedSiteId?: string; onClose: () => void; onCreated: (rfiId: string) => void }) {
+  const { can } = useAuth();
+  const canAttachFiles = can('REVIEWER', 'ADMIN');
   const sites = useApi<R[]>(open && !fixedSiteId ? '/sites' : null);
   const [siteId, setSiteId] = useState(fixedSiteId ?? '');
   const [toParty, setToParty] = useState<string>('AE_ENGINEER');
@@ -513,7 +515,7 @@ function RequestRfiDialog({ open, fixedSiteId, onClose, onCreated }: { open: boo
     setErr(null);
     try {
       const res = await api.post<R>('/rfis', { site_id: siteId, to_party: toParty, subject: subject.trim(), question: question.trim() });
-      for (const f of files) {
+      for (const f of canAttachFiles ? files : []) {
         const form = new FormData();
         if (Platform.OS === 'web' && (f as any).file) form.append('file', (f as any).file, f.name);
         else form.append('file', { uri: f.uri, name: f.name, type: f.mimeType ?? 'application/octet-stream' } as unknown as Blob);
@@ -567,7 +569,7 @@ function RequestRfiDialog({ open, fixedSiteId, onClose, onCreated }: { open: boo
               onChangeText={setQuestion}
             />
           </View>
-          <View style={{ gap: 6 }}>
+          {canAttachFiles ? <View style={{ gap: 6 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
               <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.text }}>Attach proof documents (optional)</Text>
               <Button small kind="secondary" icon="paperclip" title="Attach file" onPress={pickFiles} />
@@ -581,7 +583,7 @@ function RequestRfiDialog({ open, fixedSiteId, onClose, onCreated }: { open: boo
                 </Pressable>
               </View>
             ))}
-          </View>
+          </View> : null}
           {err ? <ErrorView error={err} /> : null}
         </View>
       </ScrollView>

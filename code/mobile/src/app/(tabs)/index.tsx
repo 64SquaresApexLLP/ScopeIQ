@@ -199,8 +199,7 @@ function Dashboard() {
         subtitle="Site progress, pipeline runs and engineering reviews across your sites." actions={<>
           <Button kind="secondary" icon="rotate-cw" title="Refresh" onPress={() => reloadAll()} />
           <Button kind="secondary" icon="map-pin" title="All sites" onPress={() => router.push('/(tabs)/sites')} />
-          {can('ADMIN') ? <Button icon="upload-cloud" title="Add documents" onPress={() => router.push('/(tabs)/sharepoint')} /> : null}
-          {can('SCOPER', 'AE_ENGINEER') ? <Button kind="secondary" icon="file-plus" title="Site document intake" onPress={() => router.push('/(tabs)/site-intake')} /> : null}
+          {isAe || can('ADMIN') ? <Button icon="upload-cloud" title="Add documents" onPress={() => router.push('/(tabs)/sharepoint')} /> : null}
         </>} />
       {d.error ? <ErrorView error={d.error} onRetry={d.reload} /> : null}
 

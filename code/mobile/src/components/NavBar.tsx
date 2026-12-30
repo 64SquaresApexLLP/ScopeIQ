@@ -51,7 +51,6 @@ function useNavItems(): NavItem[] {
   if (isAdmin || user?.role === 'SCOPER') items.push({ name: 'scheduling', href: '/(tabs)/scheduling', icon: 'calendar', label: 'Timeline' });
   items.push({ name: 'inbox', href: '/(tabs)/inbox', icon: 'inbox', label: 'Inbox' });
   if (isAdmin || isAe) items.push({ name: 'sharepoint', href: '/(tabs)/sharepoint', icon: 'upload-cloud', label: 'SharePoint' });
-  if (isAdmin || isAe || user?.role === 'SCOPER') items.push({ name: 'site-intake', href: '/(tabs)/site-intake', icon: 'file-plus', label: 'Site intake' });
   if (isAdmin) items.push({ name: 'admin', href: '/(tabs)/admin', icon: 'settings', label: 'Admin' });
   return items;
 }

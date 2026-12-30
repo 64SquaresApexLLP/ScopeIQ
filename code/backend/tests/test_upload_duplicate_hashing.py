@@ -33,7 +33,7 @@ def test_setup(ref):
 
 def test_hash_pre_check_and_upload_warning(test_setup):
     client, sid = test_setup
-    h = login(client, "scoper1")
+    h = login(client, "admin")
 
     content = b"%PDF-1.4 unique test drawing content for hash verification"
     digest = hashlib.sha256(content).hexdigest()

@@ -1,7 +1,7 @@
 // Optional artifact upload: pick the document type, pick the file, upload. The next pipeline run registers it;
 // a newer revision (e.g. CD REV 2 from the A&E) supersedes the folder copy.
 import * as DocumentPicker from 'expo-document-picker';
-import { router, useLocalSearchParams } from 'expo-router';
+import { Redirect, router, useLocalSearchParams } from 'expo-router';
 import React, { useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { colors, space } from '../../components/theme';
@@ -197,6 +197,8 @@ export default function Upload() {
   };
 
   const hint = availableTypes.find((t) => t.key === type)?.hint;
+
+  if (user?.role === 'SCOPER') return <Redirect href="/(tabs)" />;
 
   return (
     <ScrollView style={s.screen} contentContainerStyle={s.content}>

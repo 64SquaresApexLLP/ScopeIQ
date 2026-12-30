@@ -47,7 +47,7 @@ def make_excel(rows: list[list], sheet_title: str = "BOM") -> bytes:
 
 def test_content_duplicate_and_update_detection_flow(compare_setup):
     client, sid = compare_setup
-    h = login(client, "scoper1")
+    h = login(client, "admin")
 
     # Base BOM data
     base_rows = [

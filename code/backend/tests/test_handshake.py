@@ -263,10 +263,10 @@ def test_service_providers_exist_only_as_companies_an_admin_created(client):
     assert cards["CX_SP"]["password_required"] and not cards["CX_SP"]["organisation"]
 
 
-def test_a_run_never_replaces_a_bom_that_is_out_for_approval(client):
+def test_a_run_never_replaces_a_bom_that_is_out_for_approval(client, tmp_path):
     """The workflow blocks reruns while the BOM is with the provider, RF Engineer, or at the Admin lock stage."""
     from api.deps import pipeline
-    from scopeiq.common.errors import WorkflowError
+    from scopeiq.common.errors import MissingDataError, WorkflowError
     from scopeiq.db.repository import get_repository
     r, svc = get_repository(), pipeline()
     closed = {s["STATE"] for s in svc.ref.rows("workflow_states") if s["ENTITY_TYPE"] == "SITE_SCOPING"
@@ -274,14 +274,11 @@ def test_a_run_never_replaces_a_bom_that_is_out_for_approval(client):
     assert {"SP_HANDSHAKE", "RF_REVIEW", "SUBMITTED_FBA", "FBA_APPROVED"} <= closed
     assert not closed & {"IN_SCOPING", "IN_REVIEW", "REWORK"}
     r.insert("CORE.SITE", [{"SITE_ID": "TXRUN001", "SITE_NAME": "Run guard", "WORKFLOW_STATE": "SP_HANDSHAKE"}])
-    svc.sites_dir.mkdir(parents=True, exist_ok=True)
-    (svc.sites_dir / "TXRUN001").mkdir(exist_ok=True)
-    try:
-        with pytest.raises(WorkflowError) as e:
-            svc.begin_run("TXRUN001")
-        assert e.value.details["state"] == "SP_HANDSHAKE"
-        r.update("CORE.SITE", {"WORKFLOW_STATE": "REWORK"}, {"SITE_ID": "TXRUN001"})
-        assert svc.begin_run("TXRUN001").startswith("RUN-TXRUN001")
-    finally:
-        import shutil
-        shutil.rmtree(svc.sites_dir / "TXRUN001", ignore_errors=True)
+    svc.sites_dir = tmp_path
+    (tmp_path / "TXRUN001").mkdir()
+    with pytest.raises(WorkflowError) as e:
+        svc.begin_run("TXRUN001")
+    assert e.value.details["state"] == "SP_HANDSHAKE"
+    r.update("CORE.SITE", {"WORKFLOW_STATE": "REWORK"}, {"SITE_ID": "TXRUN001"})
+    with pytest.raises(MissingDataError):
+        svc.begin_run("TXRUN001")

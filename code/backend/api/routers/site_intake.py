@@ -24,7 +24,7 @@ from scopeiq.services.intake_queue import IntakeQueue
 router = APIRouter(prefix="/site-intake", tags=["site intake"])
 log = get_logger(__name__)
 IntakeKind = Literal["RFDS", "CD", "MA_SA", "DRONE"]
-ROLE_KINDS = {"RF_ENGINEER": {"RFDS"}, "AE_ENGINEER": {"CD", "MA_SA"}, "SCOPER": {"DRONE"}}
+ROLE_KINDS = {"RF_ENGINEER": {"RFDS"}, "AE_ENGINEER": {"CD", "MA_SA"}}
 intake_user = require(*ROLE_KINDS)
 
 
